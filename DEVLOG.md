@@ -38,3 +38,24 @@ Step 2: minimal hub (bind socket, recvfrom loop, SIGTERM cleanup) plus a fake se
 
 ### OPEN
 Leen to confirm roomtrace_msg.h and the sample rate. Owner of analysis + interface still TBD. About a day behind schedule.
+
+
+## 2026-12-04 (Step 2)
+
+### STATE
+Step 2 done: minimal hub receives datagrams on a Unix SOCK_DGRAM socket, rejects empty and oversized ones, and shuts down cleanly. make test, make asan CC=clang, and make memcheck all pass 7/7.
+
+### DID
+Wrote src/hub.c (optional socket path argument, SIGTERM/SIGINT without SA_RESTART, stale socket removal, recv with MSG_TRUNC, 1 s SO_RCVTIMEO, exit codes 0/1/2). Added tests/fake_sensor.c (RT_MSG_FMT, ISO timestamps, MSG_DONTWAIT) and tests/test_hub.sh (7 end-to-end checks). Added test, asan, and memcheck targets.
+
+### DECIDED
+1 s receive timeout so a SIGTERM that lands just before recv() blocks is never missed; it also gives Step 5 a periodic wake-up. asan builds use -fno-sanitize-recover=all with ASAN_OPTIONS=exitcode=98 and UBSAN_OPTIONS=exitcode=97 so sanitizer findings can never look like a passing exit 0 or 1. memcheck rebuilds first so valgrind never runs an ASan build.
+
+### LEARNED
+augusta has no libasan/libubsan for gcc; make asan CC=clang works. By default UBSan only prints and exits 0, and ASan exits 1 (same as the bad-path test), so findings could pass silently; verified the fix by planting UB, a leak, and an out-of-bounds write in scratch copies of hub.c and seeing the expected tests fail with exit 97. Unix socket paths must be under 108 bytes (the scratchpad path was too long).
+
+### NEXT FIRST STEP
+Step 3: add cJSON in third_party/ and validate readings (fields in any order, types, sensor/measurement/unit table, value ranges, timestamp format) with unit tests.
+
+### OPEN
+Leen to confirm roomtrace_msg.h, the sample rate, and adding MSG_DONTWAIT to the contract. Tell Leen about the shared Makefile/CLAUDE.md changes. Owner of analysis + interface still TBD. About a day behind schedule.

@@ -1,15 +1,35 @@
 CC     := gcc
 CFLAGS := -std=c17 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -g -O1 -Iinclude
 
-HUB_BIN := build/hub
+HUB_BIN  := build/hub
+FAKE_BIN := build/fake_sensor
+HDRS     := include/roomtrace_msg.h
 
-all: $(HUB_BIN)
+all: $(HUB_BIN) $(FAKE_BIN)
 
-$(HUB_BIN): src/hub.c
+$(HUB_BIN): src/hub.c $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) $^ -o $@
+	$(CC) $(CFLAGS) src/hub.c -o $@
+
+$(FAKE_BIN): tests/fake_sensor.c $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) tests/fake_sensor.c -o $@
+
+test: all
+	bash tests/test_hub.sh $(HUB_BIN) $(FAKE_BIN)
+
+# Sanitizer findings exit 97/98 so they can never look like a passing exit 0 or 1.
+asan: CFLAGS += -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+asan: export ASAN_OPTIONS  := exitcode=98
+asan: export UBSAN_OPTIONS := exitcode=97
+asan: clean test
+
+# Rebuilds first so valgrind never runs an ASan build.
+memcheck: clean all
+	HUB_WRAP="valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=99" \
+	  bash tests/test_hub.sh $(HUB_BIN) $(FAKE_BIN)
 
 clean:
 	rm -rf build
 
-.PHONY: all clean
+.PHONY: all test asan memcheck clean

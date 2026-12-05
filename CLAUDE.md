@@ -24,7 +24,13 @@ CS 370 term project: RoomTrace, a Raspberry Pi room monitor. A BME280
 
 ## Build
 - `make`: build into build/
+- `make test`: build, then run tests/test_hub.sh
+- `make asan`: clean rebuild with ASan/UBSan, then run the tests. On lab
+  machines without libasan (e.g. augusta), run `make asan CC=clang`.
+- `make memcheck`: clean rebuild, then run the tests with the hub under valgrind
 - `make clean`: remove build/
+- A change is done only when `make test`, `make asan`, and `make memcheck`
+  all pass.
 
 ## Hard constraints
 1. C17, clean under -Wall -Wextra -Werror. Fix warnings; never silence them.
