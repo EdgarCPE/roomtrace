@@ -172,11 +172,12 @@ static int get_decimal(FILE *f, int max_digits, unsigned long long *out)
 /*
  * Read the record at the current position into payload. REC_OK if it is
  * complete, its CRC matches and its seq is *seq (any seq if any_seq); then
- * *seq is set to its seq. REC_BAD if not (or at end of file); REC_IOERR on
- * a read error.
+ * *seq is set to its seq and, if len_out is not NULL, *len_out to its
+ * payload length. REC_BAD if not (or at end of file); REC_IOERR on a read
+ * error.
  */
 static int read_record(FILE *f, unsigned long long *want_seq, int any_seq,
-                       char payload[RT_LOG_PAYLOAD_MAX])
+                       char payload[RT_LOG_PAYLOAD_MAX], size_t *len_out)
 {
     static const char magic[] = "RT1 ";
     char prefix[PREFIX_MAX];
@@ -225,7 +226,17 @@ static int read_record(FILE *f, unsigned long long *want_seq, int any_seq,
     if (crc != want_crc)
         return REC_BAD;
     *want_seq = seq;
+    if (len_out != NULL)
+        *len_out = (size_t)len;
     return REC_OK;
+}
+
+int rt_log_read_record(FILE *f, unsigned long long *seq, char payload[RT_LOG_PAYLOAD_MAX],
+                       size_t *len)
+{
+    int r = read_record(f, seq, 1, payload, len);
+
+    return r == REC_OK ? 1 : r == REC_BAD ? 0 : -1;
 }
 
 /* "<path>.<n>" into out. 0, or -1 if too long. */
@@ -257,7 +268,7 @@ static int last_seq(const char *name, unsigned long long *last)
         report("cannot open", name);
         return -1;
     }
-    while ((r = read_record(f, &seq, any, payload)) == REC_OK) {
+    while ((r = read_record(f, &seq, any, payload, NULL)) == REC_OK) {
         *last = seq;
         found = 1;
         any = 0;
@@ -363,7 +374,7 @@ int rt_log_open(struct rt_log *log, const char *path, off_t max_bytes, int keep,
         report("cannot open for reading", path);
         goto fail;
     }
-    while ((r = read_record(f, &seq, any, payload)) == REC_OK) {
+    while ((r = read_record(f, &seq, any, payload, NULL)) == REC_OK) {
         rec->records++;
         any = 0;
         seq++; /* the next record's seq */

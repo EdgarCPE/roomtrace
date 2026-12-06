@@ -7,6 +7,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <sys/types.h>
 
 #define RT_LOG_PAYLOAD_MAX      1024 /* bytes in one record's payload */
@@ -60,6 +61,16 @@ int rt_log_open(struct rt_log *log, const char *path, off_t max_bytes, int keep,
  * file is counted in rotate_errors and the record goes to the current file.
  */
 int rt_log_append(struct rt_log *log, const char *payload, size_t len);
+
+/*
+ * Read-only: read the record at f's position with the same checks as
+ * rt_log_open (format, length, CRC; any seq). 1 if valid: *seq, payload
+ * (not NUL-terminated) and *len are set and f is just past the record.
+ * 0 if no valid record starts there (f's position is then unspecified).
+ * -1 on a read error. Used by rtlogcat, so it and recovery agree.
+ */
+int rt_log_read_record(FILE *f, unsigned long long *seq, char payload[RT_LOG_PAYLOAD_MAX],
+                       size_t *len);
 
 /* fsync if anything was written since the last sync. 0 or -1 (reported). */
 int rt_log_sync(struct rt_log *log);

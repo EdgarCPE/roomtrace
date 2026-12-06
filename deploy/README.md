@@ -59,6 +59,22 @@ sudo grep '"event":"heartbeat"' /var/lib/roomtrace/supervisor.log      # hourly:
 sudo grep '"event":"hub_heartbeat"' /var/lib/roomtrace/roomtrace.log   # hourly: counts
 sudo grep -E 'sensor_missing|sensor_back|watchdog_kill|child_exit' /var/lib/roomtrace/*.log
 ```
+To check the logs for damage without changing them (read-only; safe while
+the service runs, since the hub only appends):
+```
+cd /var/lib/roomtrace
+~/roomtrace/build/rtlogcat -a roomtrace.log          # every file, oldest first
+~/roomtrace/build/rtlogcat -a supervisor.log
+~/roomtrace/build/rtlogcat -p -a roomtrace.log > readings.jsonl  # valid payloads only
+```
+It uses the same rules as crash recovery and reports each damaged byte
+range (`DAMAGED ... where=middle|end`), each gap in `seq` (`SEQ_BREAK`), and
+a summary per file; it exits 0 if everything is valid, 1 if it found a
+problem, 2 if it could not read a file. `-v` lists every valid record. A
+`where=end` range in `roomtrace.log` while the hub runs can be a record
+being written; check again. After a crash, `<log>.tail` holds what
+recovery cut off.
+
 To read the logs without sudo, add yourself to the group:
 `sudo usermod -aG roomtrace $USER` (log out and in again).
 

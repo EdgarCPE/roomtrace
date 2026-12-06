@@ -5,10 +5,11 @@ HUB_BIN  := build/hub
 FAKE_BIN := build/fake_sensor
 LOG_TEST := build/test_log
 SUP_BIN  := build/supervisor
+LOGCAT_BIN := build/rtlogcat
 HDRS     := include/roomtrace_msg.h
 CJSON    := third_party/cjson
 
-all: $(HUB_BIN) $(FAKE_BIN) $(LOG_TEST) $(SUP_BIN)
+all: $(HUB_BIN) $(FAKE_BIN) $(LOG_TEST) $(SUP_BIN) $(LOGCAT_BIN)
 
 $(HUB_BIN): src/hub.c src/rtlog.c src/rtlog.h src/rss.c src/rss.h $(CJSON)/cJSON.c $(CJSON)/cJSON.h $(HDRS)
 	@mkdir -p build
@@ -17,6 +18,10 @@ $(HUB_BIN): src/hub.c src/rtlog.c src/rtlog.h src/rss.c src/rss.h $(CJSON)/cJSON
 $(SUP_BIN): src/supervisor.c src/rtlog.c src/rtlog.h src/rss.c src/rss.h $(HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) src/supervisor.c src/rtlog.c src/rss.c -o $@
+
+$(LOGCAT_BIN): src/rtlogcat.c src/rtlog.c src/rtlog.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) src/rtlogcat.c src/rtlog.c -o $@
 
 $(LOG_TEST): tests/test_log.c src/rtlog.c src/rtlog.h
 	@mkdir -p build
@@ -31,6 +36,7 @@ test: all
 	bash tests/test_hub.sh $(HUB_BIN) $(FAKE_BIN)
 	bash tests/test_supervisor.sh $(SUP_BIN) $(HUB_BIN) $(FAKE_BIN)
 	bash tests/test_deploy.sh $(SUP_BIN) $(HUB_BIN) $(FAKE_BIN)
+	bash tests/test_logcat.sh $(LOGCAT_BIN) $(HUB_BIN) $(FAKE_BIN)
 
 # Sanitizer findings exit 97/98 so they can never look like a passing exit 0 or 1.
 asan: CFLAGS += -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
@@ -45,6 +51,8 @@ memcheck: clean all
 	  bash tests/test_hub.sh $(HUB_BIN) $(FAKE_BIN)
 	SUP_WRAP="valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=99" \
 	  bash tests/test_supervisor.sh $(SUP_BIN) $(HUB_BIN) $(FAKE_BIN)
+	LOGCAT_WRAP="valgrind -q --leak-check=full --show-leak-kinds=all --error-exitcode=99" \
+	  bash tests/test_logcat.sh $(LOGCAT_BIN) $(HUB_BIN) $(FAKE_BIN)
 
 clean:
 	rm -rf build

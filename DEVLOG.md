@@ -248,3 +248,24 @@ Item 4: read-only log checker.
 
 ### OPEN
 Late-starting silent sensor gap above. Possible fix (design change, needs approval): the supervisor keeps an early "missing" report and acts once the sensor has been up 5 s. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.
+
+
+## 2026-12-06 (Read-only log checker)
+
+### STATE
+rtlogcat checks logs without changing them. make test, make asan CC=clang, make memcheck, and make test CC="gcc -m32" all pass (test_log 10492 checks, test_hub 29/29, test_supervisor 17/17, test_deploy 6/6, test_logcat 15/15; memcheck does not run test_deploy, and runs test_logcat with rtlogcat under valgrind).
+
+### DID
+src/rtlogcat.c (build/rtlogcat): opens files with fopen "r" only; reports each damaged byte range (DAMAGED offset, bytes, after_seq, where=middle|end), each seq break (SEQ_BREAK), a SUMMARY per file and a TOTAL; -v lists valid records, -p prints valid payloads (report to stderr), -a checks a rotated set oldest first (MISSING for a gap in the set); seq must continue across files. Exit 0 all valid, 1 problems, 2 usage or read error. After damage it resyncs at the next line start where a valid record begins, so every valid record after damage is found. src/rtlog.c, rtlog.h: rt_log_read_record exposes the recovery parser read-only (read_record gains a len out), so rtlogcat and recovery share one definition of valid. Makefile (shared, branch-approved): rtlogcat target; test runs tests/test_logcat.sh; memcheck runs it with LOGCAT_WRAP=valgrind. tests/test_logcat.sh on real hub logs: clean (-v offsets and -p payloads match the file), a corrupted byte in each of 32 records in turn (exactly that record, the rest valid), torn last record, garbage line, single empty line, deleted record, payload with a newline (4 lines, 3 records), empty file, agreement with the hub's recovery cut, rotated set with -a (hole and wrong order flagged), error exits, and a fingerprint (names, inodes, sizes, modes, mtimes, sha256) of all 59 read-only test files unchanged with nothing added. deploy/README.md: how to check the logs on the Pi.
+
+### DECIDED
+Separate tool, not a mode of the hub: the hub's open repairs, the checker must never write. Records are found by their length field, not by lines (payloads may contain newlines). Keep going after damage (unlike recovery) so the valid records after it are visible.
+
+### LEARNED
+My first resync searched from one byte after the damage, which skips the valid record after a lone empty line; found by reading the code, and the new empty-line test is the only one that catches that mutant. Mutation-checked: stops at first damage, resync skip, seq reset per file, exit 0 on problems, always "middle", opens r+, splits on newlines: all caught. Three of my test expectations were wrong at first (len and payload field numbers; awk printing "" for an unset offset), not the checker. pkill -f and pgrep -f matched my own shell's command line and killed it (twice); processes are now found by argv[0] or stopped by pid only. Speed: a 16 MiB log (82,754 records) checks in 0.05 s with 1.3 MB RSS; a 100,000-byte overwrite shows as one region plus a seq break covering the 494 records lost.
+
+### NEXT FIRST STEP
+Item 5: a NUL-byte rejection test (a fake-sensor option to send arbitrary bytes).
+
+### OPEN
+install.sh does not install rtlogcat (run it from build/ on the Pi). Late-starting silent sensor gap (item 3 entry). Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.
