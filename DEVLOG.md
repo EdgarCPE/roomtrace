@@ -185,3 +185,24 @@ On the Pi with Leen: make, sudo deploy/install.sh, check systemctl status and bo
 
 ### OPEN
 Untested here: systemctl and the real install (root), I2C access, ARM builds, power-pull, soak. The hub prints every reading to the journal (about 110,000 lines a day); decide whether to print only events. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.
+
+
+## 2026-12-05 (Quiet hub output)
+
+### STATE
+The hub prints events only; every reading is still logged. make test, make asan CC=clang, make memcheck, and make test CC="gcc -m32" all pass (test_log 1734 checks, test_hub 24/24, test_supervisor 16/16, test_deploy 6/6; memcheck does not run test_deploy).
+
+### DID
+src/hub.c no longer prints "hub: recv ..." per reading (about 110,000 journal lines a day on the Pi). It still prints startup, rejects, status messages, sensor missing/back, lost messages, restarts, hourly heartbeats, and shutdown. Tests that waited for printed readings now count reading records in the hub log (stronger: proves each was stored): test_hub.sh counts only records after each run's start (tests 1-14 share one log), test_supervisor.sh and test_deploy.sh count in their hub logs. Test 1 also checks 100 readings logged and none printed. New test 24: readings logged not printed, rejects and status still printed, exactly 6 hub output lines. deploy/README.md updated.
+
+### DECIDED
+Rejects stay printed: they point at sensor bugs during bring-up. If a misbehaving sensor floods the journal, rate-limit them later. Live readings: tail -f /var/lib/roomtrace/roomtrace.log.
+
+### LEARNED
+Removing the reading branch turned "if reading / else if status / else heartbeat" into "if status / else heartbeat", so readings were counted as heartbeats; the existing count cross-checks failed five tests at once. Test 24 first counted all output lines, and valgrind adds its own lines under memcheck; it now counts only "hub: " lines. A hub that still prints readings fails tests 1 and 24.
+
+### NEXT FIRST STEP
+Item 2: log retention (size-based rotation) so the SD card cannot fill.
+
+### OPEN
+Untested here: systemctl and the real install, I2C, ARM builds, power-pull, soak. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes. 5c, 5d, and this commit not pushed yet.

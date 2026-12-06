@@ -124,7 +124,7 @@ nargs=$#
 "$@" >"$TMP/out" 2>&1 &
 SUP_PID=$!
 for _ in $(seq 1 100); do
-    [ "$(grep -c 'hub: recv' "$TMP/out")" -ge 2 ] &&
+    [ "$(grep -c '"msg":{"type":"reading"' "$STATE/roomtrace.log" 2>/dev/null)" -ge 2 ] &&
         grep -q 'hub: status veml7700 ok' "$TMP/out" && break
     sleep 0.1
 done
@@ -144,7 +144,9 @@ fi
 SUP_PID=
 took_ms=$(( ($(date +%s%N) - start) / 1000000 ))
 if [ "$nargs" = 5 ] && [ "$started" = 3 ] && [ "$st" = 0 ] &&
-   grep -q 'hub: recv' "$TMP/out" && grep -q 'hub: status veml7700 ok' "$TMP/out" &&
+   grep -q '"msg":{"type":"reading"' "$STATE/roomtrace.log" &&
+   grep -q '"msg":{"type":"status","seq":[0-9]*,"sensor":"veml7700"' "$STATE/roomtrace.log" &&
+   grep -q 'hub: status veml7700 ok' "$TMP/out" && ! grep -q '"type":"reading"' "$TMP/out" &&
    grep -q 'supervisor: stopped (killed 0)' "$TMP/out" &&
    ! grep -q 'exited with code [1-9]' "$TMP/out" &&
    tail -n 1 "$STATE/roomtrace.log" | grep -q '"event":"hub_stop"' &&

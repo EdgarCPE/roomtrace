@@ -56,6 +56,22 @@ wait_for() {
     return 1
 }
 
+# Readings the hub(s) have written to HUBLOG (readings are logged, not printed).
+hub_readings() {
+    local n
+    n=$(grep -c '"msg":{"type":"reading"' "$HUBLOG" 2>/dev/null)
+    echo "${n:-0}"
+}
+
+# Wait until HUBLOG holds at least N readings.
+wait_readings() {
+    for _ in $(seq 1 "$LIMIT"); do
+        [ "$(hub_readings)" -ge "$1" ] && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
 # Start the supervisor with the given children; wait for N "started" lines.
 start_sup() {
     local n=$1
@@ -98,7 +114,7 @@ events() { sed -n 's/.*"event":"\([a-z_]*\)".*/\1/p' "$1" | tr '\n' ' '; }
 if start_sup 2 "$HUB_CHILD" "$SENSOR_CHILD"; then
     HUB1=$(pid_of hub)
     BME1=$(pid_of bme280)
-    if alive "$HUB1" && alive "$BME1" && wait_for 'hub: recv' 2; then
+    if alive "$HUB1" && alive "$BME1" && wait_readings 2; then
         ok "starts all children; hub receives sensor readings"
     else
         bad "start children (hub=$HUB1 bme280=$BME1)"
@@ -122,11 +138,11 @@ if start_sup 2 "$HUB_CHILD" "$SENSOR_CHILD"; then
     fi
 
     # 3. kill -9 of the hub: restarted, its log recovered, readings resume.
-    recv_before=$(grep -c 'hub: recv' "$OUT")
+    recv_before=$(hub_readings)
     kill -9 "$HUB1"
     if wait_for "supervisor: hub (pid $HUB1) was killed by signal 9" 1 &&
        wait_for 'supervisor: started hub ' 2 &&
-       wait_for 'hub: recv' $((recv_before + 2)); then
+       wait_readings $((recv_before + 2)); then
         HUB2=$(pid_of hub)
         if [ "$HUB2" != "$HUB1" ] && alive "$HUB2" &&
            [ "$(grep -c "^hub: log $HUBLOG: " "$OUT")" = 2 ]; then
@@ -403,19 +419,19 @@ fi
 # 12. Hung hub (SIGSTOP): killed after ~2 s of silence, restarted, and
 #     readings resume. The supervisor still holds exactly one pipe.
 rm -f "$SUPLOG" "$HUBLOG"
-if start_sup_opts 2 "-w 2 -g 3" "$HUB_CHILD" "$SENSOR_CHILD" && wait_for 'hub: recv' 1; then
+if start_sup_opts 2 "-w 2 -g 3" "$HUB_CHILD" "$SENSOR_CHILD" && wait_readings 1; then
     HUB1=$(pid_of hub)
     kill -STOP "$HUB1"
     if wait_for "supervisor: watchdog: killing hub (pid $HUB1): silent" 1 &&
        wait_for "supervisor: hub (pid $HUB1) was killed by signal 9" 1 &&
        wait_for 'supervisor: started hub ' 2; then
-        recv_before=$(grep -c 'hub: recv' "$OUT")
-        wait_for 'hub: recv' $((recv_before + 2))
+        recv_before=$(hub_readings)
+        wait_readings $((recv_before + 2))
         HUB2=$(pid_of hub)
         sup_pipes=$(pipes "$SUP_PID")
         stop_sup
         quiet=$(sed -n 's/.*"event":"watchdog_kill","child":"hub".*"reason":"silent","quiet_ms":\([0-9]*\).*/\1/p' "$SUPLOG")
-        if [ "$HUB2" != "$HUB1" ] && [ "$(grep -c 'hub: recv' "$OUT")" -ge $((recv_before + 2)) ] &&
+        if [ "$HUB2" != "$HUB1" ] && [ "$(hub_readings)" -ge $((recv_before + 2)) ] &&
            [ -n "$quiet" ] && [ "$quiet" -ge 2000 ] && [ "$quiet" -lt 4000 ] &&
            [ "$sup_pipes" = 1 ] && [ "$SUP_STATUS" = 0 ]; then
             ok "hung hub killed by watchdog and restarted; readings resume"
@@ -433,7 +449,7 @@ fi
 # 13. Hung sensor (SIGSTOP): the hub reports it missing after 5 s, the
 #     supervisor kills and restarts it, and the hub reports it back.
 rm -f "$SUPLOG" "$HUBLOG"
-if start_sup_opts 2 "-w 3 -g 5" "$HUB_CHILD" "$SENSOR_CHILD" && wait_for 'hub: recv' 1; then
+if start_sup_opts 2 "-w 3 -g 5" "$HUB_CHILD" "$SENSOR_CHILD" && wait_readings 1; then
     BME1=$(pid_of bme280)
     kill -STOP "$BME1"
     if wait_for 'hub: bme280 missing' 1 $((LIMIT + 80)) &&

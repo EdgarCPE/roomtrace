@@ -3,7 +3,9 @@
  *
  * Step 3: receive datagrams, reject empty or oversized ones, parse each with
  * cJSON and reject any that break the contract in roomtrace_msg.h. Print
- * readings and status messages; count heartbeats without printing them.
+ * rejects and status messages; readings are logged, not printed (so the
+ * journal holds events, not ~110,000 readings a day); heartbeats are only
+ * counted.
  * Track each sensor's seq (report lost messages and restarts) and when it was
  * last heard from (report it missing after RT_HEARTBEAT_TIMEOUT_MS, and back
  * when it returns). Shut down cleanly on SIGTERM/SIGINT.
@@ -773,12 +775,10 @@ int main(int argc, char *argv[])
         k.lost += track(&msg, &now);
         if (msg.type != MSG_HEARTBEAT)
             log_record("\"msg\":%s", buf);
-        if (msg.type == MSG_READING) {
-            printf("hub: recv %zd bytes: %s\n", n, buf);
-        } else if (msg.type == MSG_STATUS) {
+        if (msg.type == MSG_STATUS) {
             printf("hub: status %s %s%s%s\n", sensors[msg.sensor].name, msg.state,
                    msg.detail[0] != '\0' ? ": " : "", msg.detail);
-        } else {
+        } else if (msg.type == MSG_HEARTBEAT) {
             k.heartbeats++;
         }
     }

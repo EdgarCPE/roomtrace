@@ -44,12 +44,15 @@ restarts.
 
 ```
 systemctl status roomtrace            # running? children listed under it
-journalctl -u roomtrace -f            # live output of all processes
+journalctl -u roomtrace -f            # live events (not every reading)
 sudo tail -f /var/lib/roomtrace/roomtrace.log     # hub log: readings, events
 sudo tail -f /var/lib/roomtrace/supervisor.log    # starts, exits, restarts
 ```
 
-Both logs have one record per line: `RT1 <crc32> <seq> <len> <json>`.
+The journal shows events only: starts, exits, restarts, status messages,
+rejected messages, sensors missing or back, and hourly heartbeats. Every
+reading is in the hub log. Both logs have one record per line:
+`RT1 <crc32> <seq> <len> <json>`.
 Useful searches:
 ```
 sudo grep '"event":"heartbeat"' /var/lib/roomtrace/supervisor.log      # hourly: liveness, RSS
@@ -114,4 +117,4 @@ The supervisor and hub expect these of `bme280` and `veml7700`:
   outside the service cannot reach the service's hub (and vice versa). Stop
   the service before testing a sensor by hand against a hand-started hub.
 - **Disk**: about 20-25 MB of log per day at the planned rates; there is no
-  rotation yet. The hub also prints every reading to the journal.
+  rotation yet.

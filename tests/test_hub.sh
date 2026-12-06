@@ -35,9 +35,31 @@ bad() {
     echo "------------------"
 }
 
+# Lines already in $LOG when this hub run started: readings counts after them.
+LOG_BASE=0
+set_log_base() {
+    if [ -e "$LOG" ]; then LOG_BASE=$(wc -l <"$LOG"); else LOG_BASE=0; fi
+}
+
+# Number of readings this hub run has written to the log (readings are
+# logged, not printed).
+readings() {
+    tail -n +$((LOG_BASE + 1)) "$LOG" 2>/dev/null | grep -c '"msg":{"type":"reading"'
+}
+
+# Wait until this hub run has logged at least N readings.
+wait_readings() {
+    for _ in $(seq 1 "$LIMIT"); do
+        [ "$(readings)" -ge "$1" ] && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
 # Start a hub on $SOCK; returns once it reports it is listening.
 start_hub() {
     rm -f "$OUT"
+    set_log_base
     $WRAP "$HUB" "$SOCK" "$LOG" >"$OUT" 2>&1 &
     HUB_PID=$!
     for _ in $(seq 1 "$LIMIT"); do
@@ -77,9 +99,10 @@ stop_hub() {
 # 1. 100 valid messages all arrive.
 if start_hub; then
     "$FAKE" "$SOCK" 100 0 >/dev/null
-    wait_for 'hub: recv' 100
+    wait_readings 100
     stop_hub
-    if grep -q 'received=100 rejected=0' "$OUT" && [ "$HUB_STATUS" = 0 ]; then
+    if grep -q 'received=100 rejected=0' "$OUT" && [ "$HUB_STATUS" = 0 ] &&
+       [ "$(readings)" = 100 ] && ! grep -q '"type":"reading"' "$OUT"; then
         ok "100 valid messages received"
     else
         bad "100 valid messages received (exit=$HUB_STATUS)"
@@ -93,7 +116,7 @@ BIG=$(printf 'x%.0s' $(seq 1 300))
 if start_hub; then
     "$FAKE" "$SOCK" 1 0 "$BIG" >/dev/null
     "$FAKE" "$SOCK" 1 0 >/dev/null
-    wait_for 'hub: recv' 1
+    wait_readings 1
     stop_hub
     if grep -q 'reject oversized datagram (300 bytes)' "$OUT" &&
        grep -q 'received=1 rejected=1' "$OUT" && [ "$HUB_STATUS" = 0 ]; then
@@ -109,7 +132,7 @@ fi
 if start_hub; then
     "$FAKE" "$SOCK" 1 0 "" >/dev/null
     "$FAKE" "$SOCK" 1 0 >/dev/null
-    wait_for 'hub: recv' 1
+    wait_readings 1
     stop_hub
     if grep -q 'reject empty datagram' "$OUT" &&
        grep -q 'received=1 rejected=1' "$OUT" && [ "$HUB_STATUS" = 0 ]; then
@@ -140,7 +163,7 @@ if start_hub; then
     HUB_PID=
     if [ -S "$SOCK" ] && start_hub; then
         "$FAKE" "$SOCK" 1 0 >/dev/null
-        wait_for 'hub: recv' 1
+        wait_readings 1
         stop_hub
         if grep -q 'received=1 rejected=0' "$OUT" && [ "$HUB_STATUS" = 0 ]; then
             ok "restart after kill -9 with stale socket"
@@ -261,7 +284,7 @@ if start_hub; then
         "$FAKE" "$SOCK" 1 0 "$m" >/dev/null
     done
     "$FAKE" "$SOCK" 1 0 "$GOOD" >/dev/null
-    wait_for 'hub: recv' 1
+    wait_readings 1
     stop_hub
     missing=
     for i in "${!BAD_WHY[@]}"; do
@@ -295,7 +318,7 @@ if start_hub; then
     for m in "${GOOD_MSG[@]}"; do
         "$FAKE" "$SOCK" 1 0 "$m" >/dev/null
     done
-    wait_for 'hub: recv' "${#GOOD_MSG[@]}"
+    wait_readings "${#GOOD_MSG[@]}"
     stop_hub
     if grep -q "received=${#GOOD_MSG[@]} rejected=0 heartbeats=0 lost=0\$" "$OUT" &&
        [ "$HUB_STATUS" = 0 ]; then
@@ -349,7 +372,7 @@ if start_hub; then
     for m in "${SEQ_MSG[@]}"; do
         "$FAKE" "$SOCK" 1 0 "$m" >/dev/null
     done
-    wait_for 'hub: recv' 4
+    wait_readings 4
     stop_hub
     if grep -qx 'hub: bme280 lost 2 message(s): seq 4, expected 2' "$OUT" &&
        grep -qx 'hub: bme280 seq reset to 0 (expected 6): sensor restarted?' "$OUT" &&
@@ -433,7 +456,7 @@ if start_hub; then
              "$(reading 6 bme280 pressure "$TS" 1010 hPa)"; do
         "$FAKE" "$SOCK" 1 0 "$m" >/dev/null
     done
-    wait_for 'hub: recv' 3
+    wait_readings 3
     stop_hub
     # Expected records: hub_start, reading, reading, status, messages_lost,
     # reading, hub_stop.
@@ -479,7 +502,7 @@ rm -f "$LOG" "$LOG.tail"
 GARBAGE='RT1 0badc0de 2 50 {"rx":"2026'
 if start_hub; then
     "$FAKE" "$SOCK" 1 0 "$(reading 0 bme280 temperature "$TS" 21.5 C)" >/dev/null
-    wait_for 'hub: recv' 1
+    wait_readings 1
     kill -9 "$HUB_PID"
     wait "$HUB_PID" 2>/dev/null
     HUB_PID=
@@ -627,13 +650,14 @@ fi
 # 23. If the supervisor's end of the pipe closes, the hub keeps working
 #     (no SIGPIPE death): it stops the watchdog lines and still receives.
 rm -f "$OUT"
+set_log_base
 RT_WATCHDOG_FD=3 $WRAP "$HUB" "$SOCK" "$LOG" 3> >(exec true) >"$OUT" 2>&1 &
 HUB_PID=$!
 if wait_for 'hub: listening' 1 && wait_for 'hub: watchdog pipe: Broken pipe' 1; then
     "$FAKE" "$SOCK" 1 0 >/dev/null
-    wait_for 'hub: recv' 1
+    wait_readings 1
     stop_hub
-    if grep -q 'hub: recv' "$OUT" && [ "$HUB_STATUS" = 0 ]; then
+    if [ "$(readings)" -ge 1 ] && [ "$HUB_STATUS" = 0 ]; then
         ok "closed watchdog pipe: hub keeps running"
     else
         bad "closed watchdog pipe (exit=$HUB_STATUS)"
@@ -641,6 +665,32 @@ if wait_for 'hub: listening' 1 && wait_for 'hub: watchdog pipe: Broken pipe' 1; 
 else
     bad "closed watchdog pipe: hub died or no EPIPE report"
     [ -n "$HUB_PID" ] && stop_hub
+fi
+
+# 24. Readings are logged but not printed; the output holds only events:
+#     here startup, one reject, one status message, and shutdown.
+rm -f "$LOG" "$LOG.tail"
+if start_hub; then
+    for i in 0 1 2 3 4; do
+        "$FAKE" "$SOCK" 1 0 "$(reading "$i" bme280 temperature "$TS" 21.5 C)" >/dev/null
+    done
+    "$FAKE" "$SOCK" 1 0 "$(heartbeat 5 bme280 "$TS")" >/dev/null
+    "$FAKE" "$SOCK" 1 0 '{"bad":1}' >/dev/null
+    "$FAKE" "$SOCK" 1 0 "$(status 6 bme280 "$TS" read_error "i2c read failed")" >/dev/null
+    wait_for 'hub: status' 1
+    stop_hub
+    lines=$(grep -c '^hub: ' "$OUT") # the hub's own lines (valgrind adds its own)
+    if [ "$(readings)" = 5 ] && ! grep -q '"type":"reading"' "$OUT" &&
+       ! grep -q 'hub: recv' "$OUT" &&
+       grep -qx 'hub: status bme280 read_error: i2c read failed' "$OUT" &&
+       grep -q 'hub: reject invalid message' "$OUT" && [ "$lines" = 6 ] &&
+       grep -q 'received=7 rejected=1 heartbeats=1 lost=0$' "$OUT" && [ "$HUB_STATUS" = 0 ]; then
+        ok "readings logged, not printed; output is events only"
+    else
+        bad "quiet output (exit=$HUB_STATUS, readings logged=$(readings), output lines=$lines)"
+    fi
+else
+    bad "hub did not start"
 fi
 
 echo "passed=$pass failed=$fail"
