@@ -388,7 +388,8 @@ fi
 
 # 12. A sensor sending every second is not flagged; once it goes quiet it is
 #     flagged missing after RT_HEARTBEAT_TIMEOUT_MS (5 s), and back when it
-#     returns. A sensor never heard from is not flagged.
+#     returns. veml7700, never heard from, is flagged once, as never seen,
+#     no sooner than the 10 s startup grace.
 if start_hub; then
     "$FAKE" "$SOCK" 7 1000 >/dev/null # 7 readings, 1 s apart, seq 0..6
     early_missing=$(grep -c 'missing' "$OUT")
@@ -398,14 +399,19 @@ if start_hub; then
     LIMIT=$SAVED_LIMIT
     "$FAKE" "$SOCK" 1 0 "$(heartbeat 7 bme280 "$TS")" >/dev/null
     wait_for 'hub: bme280 back after' 1
+    wait_for 'hub: veml7700 missing' 1
     stop_hub
     quiet=$(sed -n 's/^hub: bme280 missing: nothing heard for \([0-9]*\) ms$/\1/p' "$OUT")
+    never=$(sed -n 's/^hub: veml7700 missing: nothing heard since the hub started (\([0-9]*\) ms)$/\1/p' "$OUT")
     if [ "$early_missing" = 0 ] && [ -n "$quiet" ] && [ "$quiet" -ge 5000 ] &&
-       grep -q 'hub: bme280 back after' "$OUT" && ! grep -q 'veml7700' "$OUT" &&
+       grep -q 'hub: bme280 back after' "$OUT" &&
+       [ "$(grep -c 'veml7700' "$OUT")" = 1 ] && [ -n "$never" ] && [ "$never" -ge 10000 ] &&
+       tail -n +$((LOG_BASE + 1)) "$LOG" | grep -q '"event":"sensor_missing","sensor":"veml7700","quiet_ms":[0-9]*,"seen":false' &&
+       tail -n +$((LOG_BASE + 1)) "$LOG" | grep -q '"event":"sensor_missing","sensor":"bme280","quiet_ms":[0-9]*,"seen":true' &&
        grep -q 'received=8 rejected=0 heartbeats=1 lost=0$' "$OUT" && [ "$HUB_STATUS" = 0 ]; then
         ok "quiet sensor flagged missing after 5 s, then back"
     else
-        bad "missing and back (exit=$HUB_STATUS, early=$early_missing, quiet=$quiet)"
+        bad "missing and back (exit=$HUB_STATUS, early=$early_missing, quiet=$quiet, never-seen=$never)"
     fi
 else
     bad "hub did not start"
@@ -689,6 +695,52 @@ if start_hub; then
         ok "readings logged, not printed; output is events only"
     else
         bad "quiet output (exit=$HUB_STATUS, readings logged=$(readings), output lines=$lines)"
+    fi
+else
+    bad "hub did not start"
+fi
+
+# 28. Sensors never heard from: nothing reported during the 10 s startup
+#     grace (not even at 5 s, the timeout for a sensor already heard from);
+#     then each is reported missing exactly once, logged with "seen":false,
+#     and sent to the watchdog; one that finally speaks is reported back.
+#     The hourly record shows the silent one as missing and never seen.
+WD=$TMP/wd28.out
+rm -f "$OUT" "$WD"
+set_log_base
+RT_WATCHDOG_FD=3 $WRAP "$HUB" "$SOCK" "$LOG" 1 3>"$WD" >"$OUT" 2>&1 &
+HUB_PID=$!
+if wait_for 'hub: listening' 1; then
+    start=$(date +%s%N)
+    sleep 6
+    early=$(grep -c 'missing' "$OUT")
+    SAVED_LIMIT=$LIMIT
+    LIMIT=$((LIMIT + 80))
+    wait_for 'hub: veml7700 missing' 1
+    wait_for 'hub: bme280 missing' 1
+    LIMIT=$SAVED_LIMIT
+    "$FAKE" "$SOCK" 1 0 "$(status 0 veml7700 "$TS" ok "")" >/dev/null
+    wait_for 'hub: veml7700 back after' 1
+    hbs=$(grep -c 'hub: heartbeat' "$OUT")
+    wait_for 'hub: heartbeat' $((hbs + 2))
+    stop_hub
+    bme=$(sed -n 's/^hub: bme280 missing: nothing heard since the hub started (\([0-9]*\) ms)$/\1/p' "$OUT")
+    veml=$(sed -n 's/^hub: veml7700 missing: nothing heard since the hub started (\([0-9]*\) ms)$/\1/p' "$OUT")
+    others=$(grep -vx 'alive' "$WD" | sort | tr '\n' '|')
+    new=$(tail -n +$((LOG_BASE + 1)) "$LOG")
+    last_hb=$(grep '"event":"hub_heartbeat"' <<<"$new" | tail -n 1)
+    if [ "$early" = 0 ] && [ -n "$bme" ] && [ "$bme" -ge 10000 ] && [ -n "$veml" ] && [ "$veml" -ge 10000 ] &&
+       [ "$(grep -c 'missing' "$OUT")" = 2 ] &&
+       [ "$others" = "back veml7700|missing bme280|missing veml7700|" ] &&
+       [ "$(grep -c '"event":"sensor_missing",.*"seen":false' <<<"$new")" = 2 ] &&
+       grep -q '"event":"sensor_back","sensor":"veml7700"' <<<"$new" &&
+       grep -q '{"sensor":"bme280","seen":false,"missing":true,"quiet_ms":null}' <<<"$last_hb" &&
+       grep -q '{"sensor":"veml7700","seen":true,"missing":false,"quiet_ms":[0-9]*}' <<<"$last_hb" &&
+       [ "$HUB_STATUS" = 0 ]; then
+        ok "never-heard sensors reported once after the 10 s grace, then back"
+    else
+        bad "never-heard sensors (exit=$HUB_STATUS early=$early bme=$bme veml=$veml watchdog=$others)"
+        grep -E 'sensor_missing|sensor_back|hub_heartbeat' <<<"$new" | tail -n 4
     fi
 else
     bad "hub did not start"

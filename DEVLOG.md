@@ -227,3 +227,24 @@ Item 3: report a sensor never heard from since the hub started.
 
 ### OPEN
 Not testable here: whether the fsync before renaming protects data in a real power cut (power-pull on the Pi), and a rotation failing after the rename (exit 2 path). Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.
+
+
+## 2026-12-05 (Never-heard sensors)
+
+### STATE
+The hub reports a sensor never heard from since it started. make test, make asan CC=clang, make memcheck, and make test CC="gcc -m32" all pass (test_log 10492 checks, test_hub 29/29, test_supervisor 17/17, test_deploy 6/6; memcheck does not run test_deploy).
+
+### DID
+src/hub.c: each sensor's last-heard time starts at the hub's start; a sensor never heard from is reported missing after STARTUP_GRACE_MS (10 s, twice RT_HEARTBEAT_TIMEOUT_MS), once, like a sensor that goes quiet: printed ("nothing heard since the hub started"), logged as sensor_missing with "seen":false (now "seen":true for the other case), and sent to the watchdog as "missing <sensor>"; "back" when it first speaks. tests/test_hub.sh: test 12 expected the old behaviour (a never-heard sensor not reported); it now requires veml7700 reported once, never seen, at 10 s or later, and waits for it. New test 28: nothing reported at 6 s; both sensors reported once at 10 s or more, watchdog lines exactly missing/missing/back, heartbeat shows bme280 missing and never seen. tests/test_supervisor.sh 17: a sensor child that never sends is reported, killed and restarted. deploy/README.md: send the first heartbeat well within 10 s.
+
+### DECIDED
+Grace of 10 s, kept in hub.c rather than the shared header. Report once per gap, like the existing missing report, so a sensor that is not built does not fill the log.
+
+### LEARNED
+I first argued a 5 s grace would always be ignored by the supervisor (it ignores sensors up less than 5 s). The mutant with a 5 s grace showed otherwise: the hub test failed, but supervisor test 17 passed, because the hub starts its clock after opening its log, after the sensors start. The real risk is narrower: a sensor that starts late (after a failed start and backoff) more than grace - 5 s after the hub, and then never speaks, is reported while too young and never killed. Comment corrected. Mutation-checked: never-heard skipped (old code), start time not set, report repeated, 5 s grace: all caught by the hub tests.
+
+### NEXT FIRST STEP
+Item 4: read-only log checker.
+
+### OPEN
+Late-starting silent sensor gap above. Possible fix (design change, needs approval): the supervisor keeps an early "missing" report and acts once the sensor has been up 5 s. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.

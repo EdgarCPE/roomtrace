@@ -101,7 +101,9 @@ The supervisor and hub expect these of `bme280` and `veml7700`:
   the state changes.
 - **Liveness**: if the hub hears nothing from a sensor for 5 s, the
   supervisor kills and restarts it. So never block longer than that, even
-  on a stuck I2C read.
+  on a stuck I2C read. A sensor that never sends anything is reported
+  missing 10 s after the hub starts (and restarted the same way), so
+  finish start-up and send the first heartbeat well within that.
 - **Signals and exit**: on SIGTERM, close the socket and exit 0 promptly
   (the supervisor sends SIGKILL after 5 s). Exit non-zero on a fatal error;
   the supervisor restarts it with backoff (1 s, 2 s, ... 60 s).

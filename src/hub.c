@@ -8,7 +8,8 @@
  * counted.
  * Track each sensor's seq (report lost messages and restarts) and when it was
  * last heard from (report it missing after RT_HEARTBEAT_TIMEOUT_MS, and back
- * when it returns). Shut down cleanly on SIGTERM/SIGINT.
+ * when it returns). A sensor never heard from since the hub started is
+ * reported missing after STARTUP_GRACE_MS. Shut down cleanly on SIGTERM/SIGINT.
  *
  * Step 4: append readings, status messages and hub events (start, stop, log
  * recovery, sensor missing/back, lost messages, sensor restarts) to the
@@ -143,13 +144,26 @@ struct message {
     char detail[RT_DETAIL_MAX + 1]; /* status only, may be empty */
 };
 
+/*
+ * A sensor never heard from is reported missing this long after the hub
+ * starts. Longer than RT_HEARTBEAT_TIMEOUT_MS as a margin: the supervisor
+ * ignores a "missing" report for a sensor up less than
+ * RT_HEARTBEAT_TIMEOUT_MS, and the hub reports each gap only once, so a
+ * report must not arrive before the sensor has been up that long. Sensors
+ * start with the hub, or later if a start failed and was retried; one that
+ * starts more than STARTUP_GRACE_MS - RT_HEARTBEAT_TIMEOUT_MS after the hub
+ * and never speaks is reported but not killed (DEVLOG, OPEN).
+ */
+#define STARTUP_GRACE_MS (2 * RT_HEARTBEAT_TIMEOUT_MS)
+
 /* Per-sensor tracking: sequence numbers and when it was last heard from. */
 static struct sensor {
     const char *name;
     int seen;                    /* a valid message has arrived */
     int missing;                 /* flagged, and nothing heard since */
     unsigned long long next_seq; /* seq expected next */
-    struct timespec last;        /* CLOCK_MONOTONIC time of last message */
+    struct timespec last;        /* CLOCK_MONOTONIC time of last message
+                                    (hub start until one arrives) */
 } sensors[] = {
     { .name = RT_SENSOR_BME280 },
     { .name = RT_SENSOR_VEML7700 },
@@ -483,21 +497,28 @@ static unsigned long long track(const struct message *msg, const struct timespec
     return lost;
 }
 
-/* Flag each sensor not heard from for RT_HEARTBEAT_TIMEOUT_MS (once per gap). */
+/*
+ * Flag each sensor not heard from for RT_HEARTBEAT_TIMEOUT_MS, or, if never
+ * heard from, for STARTUP_GRACE_MS since the hub started (once per gap).
+ */
 static void check_liveness(const struct timespec *now)
 {
     for (size_t i = 0; i < COUNT(sensors); i++) {
         struct sensor *s = &sensors[i];
         long long quiet;
 
-        if (!s->seen || s->missing)
+        if (s->missing)
             continue;
         quiet = elapsed_ms(&s->last, now);
-        if (quiet >= RT_HEARTBEAT_TIMEOUT_MS) {
+        if (quiet >= (s->seen ? RT_HEARTBEAT_TIMEOUT_MS : STARTUP_GRACE_MS)) {
             s->missing = 1;
-            printf("hub: %s missing: nothing heard for %lld ms\n", s->name, quiet);
-            log_record("\"event\":\"sensor_missing\",\"sensor\":\"%s\",\"quiet_ms\":%lld",
+            if (s->seen)
+                printf("hub: %s missing: nothing heard for %lld ms\n", s->name, quiet);
+            else
+                printf("hub: %s missing: nothing heard since the hub started (%lld ms)\n",
                        s->name, quiet);
+            log_record("\"event\":\"sensor_missing\",\"sensor\":\"%s\",\"quiet_ms\":%lld,"
+                       "\"seen\":%s", s->name, quiet, s->seen ? "true" : "false");
             {
                 char line[32];
 
@@ -728,6 +749,8 @@ int main(int argc, char *argv[])
         return 1;
     }
     last_sync = started;
+    for (size_t i = 0; i < COUNT(sensors); i++)
+        sensors[i].last = started; /* the startup grace counts from here */
     next_heartbeat = started;
     next_heartbeat.tv_sec += (time_t)(interval_ms / 1000);
     fd = open_socket(path);

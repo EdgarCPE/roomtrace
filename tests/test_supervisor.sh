@@ -545,5 +545,35 @@ else
     bad "bad -w or -g value accepted"
 fi
 
+# 17. A sensor that starts but never sends anything: the hub reports it
+#     missing after its 10 s startup grace, late enough that the supervisor
+#     (which ignores sensors up less than 5 s) kills and restarts it.
+SILENT=$TMP/silent.sh
+printf '#!/bin/sh\nexec sleep 1000\n' >"$SILENT"
+chmod 755 "$SILENT"
+rm -f "$SUPLOG" "$HUBLOG"
+if start_sup_opts 3 "-w 3 -g 5" "$HUB_CHILD" "$SENSOR_CHILD" "veml7700=$SILENT"; then
+    SIL1=$(pid_of veml7700)
+    if wait_for 'hub: veml7700 missing: nothing heard since the hub started' 1 $((LIMIT + 150)) &&
+       wait_for "supervisor: watchdog: killing veml7700 (pid $SIL1): missing" 1 &&
+       wait_for 'supervisor: started veml7700 ' 2 $((LIMIT + 30)); then
+        stop_sup
+        if [ "$SUP_STATUS" = 0 ] && ! alive "$SIL1" &&
+           ! grep -q 'veml7700 missing, but up only' "$OUT" &&
+           ! grep -q 'watchdog: killing \(hub\|bme280\)' "$OUT" &&
+           grep -q '"event":"watchdog_kill","child":"veml7700",.*"reason":"missing"' "$SUPLOG" &&
+           grep -q '"event":"sensor_missing","sensor":"veml7700","quiet_ms":[0-9]*,"seen":false' "$HUBLOG"; then
+            ok "silent sensor: reported after startup grace, killed and restarted"
+        else
+            bad "silent sensor (exit=$SUP_STATUS)"
+        fi
+    else
+        bad "silent sensor not reported or not killed"
+        stop_sup
+    fi
+else
+    bad "supervisor did not start its children"
+fi
+
 echo "passed=$pass failed=$fail"
 [ "$fail" = 0 ]
