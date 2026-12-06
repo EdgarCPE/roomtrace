@@ -15,7 +15,12 @@
  *     after every record (they are rare). If the log fails, supervision
  *     continues and the exit code becomes 2.
  *
- * Usage: supervisor <log_path> <name>=<command> [<name>=<command> ...]
+ * Step 5b: every interval (default 3600 s, -i to change) log a heartbeat
+ * record: the supervisor's uptime, RSS, and total child exits and restarts,
+ * and for each child its pid, whether it is up, uptime, starts, and RSS.
+ * supervisor_stop also records the totals.
+ *
+ * Usage: supervisor [-i seconds] <log_path> <name>=<command> [<name>=<command> ...]
  *   name: 1-15 of [a-z0-9_], unique. command: program and arguments,
  *   separated by single spaces (no quoting); the program is found on PATH
  *   if it has no slash.
@@ -37,9 +42,12 @@
 #include <unistd.h>
 
 #include "roomtrace_msg.h"
+#include "rss.h"
 #include "rtlog.h"
 
-#define MAX_CHILDREN   8
+#define MAX_CHILDREN   4     /* a heartbeat record must fit in one log record */
+#define HEARTBEAT_S    3600  /* default heartbeat interval */
+#define HEARTBEAT_MAX_S 86400
 #define MAX_ARGS       16
 #define CMD_MAX        512
 #define NAME_MAX_LEN   15
@@ -66,6 +74,9 @@ static sigset_t run_mask;         /* mask to restore in children */
 
 static struct rt_log sup_log;
 static int log_broken;
+
+static struct timespec sup_started;  /* CLOCK_MONOTONIC */
+static unsigned long total_exits, total_restarts;
 
 static volatile sig_atomic_t stop_requested, child_exited;
 
@@ -261,6 +272,8 @@ static void start_child(struct child *c, const struct timespec *now)
     c->pid = pid;
     c->started = *now;
     c->starts++;
+    if (c->starts > 1)
+        total_restarts++;
     printf("supervisor: started %s (pid %ld)\n", c->name, (long)pid);
     log_event("\"event\":\"child_start\",\"child\":\"%s\",\"pid\":%ld,\"start\":%lu",
               c->name, (long)pid, c->starts);
@@ -271,6 +284,7 @@ static void log_exit(const struct child *c, pid_t pid, int st, const struct time
 {
     long long up = elapsed_ms(&c->started, now);
 
+    total_exits++;
     if (WIFEXITED(st)) {
         printf("supervisor: %s (pid %ld) exited with code %d after %lld ms\n", c->name,
                (long)pid, WEXITSTATUS(st), up);
@@ -284,6 +298,48 @@ static void log_exit(const struct child *c, pid_t pid, int st, const struct time
         log_event("\"event\":\"child_exit\",\"child\":\"%s\",\"pid\":%ld,\"signal\":%d,"
                   "\"uptime_ms\":%lld", c->name, (long)pid, sig, up);
     }
+}
+
+/* Write "null" or the number into out (RSS of -1 means unknown). */
+static void rss_text(long kb, char out[24])
+{
+    if (kb < 0)
+        strcpy(out, "null");
+    else
+        snprintf(out, 24, "%ld", kb);
+}
+
+/* Log a heartbeat record: liveness, uptime, starts and RSS of everything. */
+static void log_heartbeat(const struct timespec *now)
+{
+    char kids[RT_LOG_PAYLOAD_MAX], rss[24];
+    size_t used = 0, up = 0;
+    long self_kb = rt_rss_kb(0);
+
+    for (size_t i = 0; i < nchildren; i++) {
+        const struct child *c = &children[i];
+        int n;
+
+        rss_text(c->pid != 0 ? rt_rss_kb(c->pid) : -1, rss);
+        n = snprintf(kids + used, sizeof kids - used,
+                     "%s{\"name\":\"%s\",\"pid\":%ld,\"up\":%s,\"uptime_s\":%lld,"
+                     "\"starts\":%lu,\"rss_kb\":%s}",
+                     i > 0 ? "," : "", c->name, (long)c->pid, c->pid != 0 ? "true" : "false",
+                     c->pid != 0 ? elapsed_ms(&c->started, now) / 1000 : 0, c->starts, rss);
+        if (n < 0 || (size_t)n >= sizeof kids - used) {
+            fprintf(stderr, "supervisor: heartbeat record too long\n");
+            sup_log.write_errors++;
+            return;
+        }
+        used += (size_t)n;
+        if (c->pid != 0)
+            up++;
+    }
+    rss_text(self_kb, rss);
+    printf("supervisor: heartbeat: %zu of %zu children up, rss %s kB\n", up, nchildren, rss);
+    log_event("\"event\":\"heartbeat\",\"uptime_s\":%lld,\"rss_kb\":%s,\"exits\":%lu,"
+              "\"restarts\":%lu,\"children\":[%s]",
+              elapsed_ms(&sup_started, now) / 1000, rss, total_exits, total_restarts, kids);
 }
 
 static struct child *find_child(pid_t pid)
@@ -411,7 +467,8 @@ static int stop_children(void)
             return -1;
     }
     printf("supervisor: stopped (killed %u)\n", killed);
-    log_event("\"event\":\"supervisor_stop\",\"killed\":%u", killed);
+    log_event("\"event\":\"supervisor_stop\",\"killed\":%u,\"exits\":%lu,\"restarts\":%lu",
+              killed, total_exits, total_restarts);
     return rc;
 }
 
@@ -442,11 +499,30 @@ static int install_handlers(sigset_t *old)
 int main(int argc, char *argv[])
 {
     struct rt_log_recovery rec;
+    struct timespec next_heartbeat;
+    long long interval_ms = HEARTBEAT_S * 1000LL;
+    const char *prog = argv[0];
     int status = 0;
 
+    if (argc >= 2 && strcmp(argv[1], "-i") == 0) {
+        char *end;
+        long v;
+
+        errno = 0;
+        v = argc >= 3 ? strtol(argv[2], &end, 10) : 0;
+        if (argc < 3 || errno != 0 || end == argv[2] || *end != '\0' || v < 1 ||
+            v > HEARTBEAT_MAX_S) {
+            fprintf(stderr, "supervisor: -i wants seconds from 1 to %d\n", HEARTBEAT_MAX_S);
+            return 1;
+        }
+        interval_ms = v * 1000LL;
+        argv += 2;
+        argc -= 2;
+    }
     if (argc < 3 || argc - 2 > MAX_CHILDREN) {
-        fprintf(stderr, "usage: %s <log_path> <name>=<command> ... (1-%d children)\n",
-                argv[0], MAX_CHILDREN);
+        fprintf(stderr,
+                "usage: %s [-i seconds] <log_path> <name>=<command> ... (1-%d children)\n",
+                prog, MAX_CHILDREN);
         return 1;
     }
     for (int i = 2; i < argc; i++) {
@@ -475,6 +551,12 @@ int main(int argc, char *argv[])
             fprintf(stderr, "supervisor: cannot close the log\n");
         return 1;
     }
+    if (now_mono(&sup_started) == -1) {
+        if (rt_log_close(&sup_log) == -1)
+            fprintf(stderr, "supervisor: cannot close the log\n");
+        return 1;
+    }
+    next_heartbeat = add_ms(sup_started, interval_ms);
     printf("supervisor: log %s: %llu records\n", argv[1], rec.records);
     log_event("\"event\":\"supervisor_start\",\"pid\":%ld,\"children\":%zu", (long)self_pid,
               nchildren);
@@ -510,6 +592,14 @@ int main(int argc, char *argv[])
                     timeout = left < 0 ? 0 : left;
             }
         }
+        if (elapsed_ms(&now, &next_heartbeat) <= 0) {
+            log_heartbeat(&now);
+            next_heartbeat = add_ms(next_heartbeat, interval_ms);
+            if (elapsed_ms(&now, &next_heartbeat) <= 0) /* fell far behind */
+                next_heartbeat = add_ms(now, interval_ms);
+        }
+        if (elapsed_ms(&now, &next_heartbeat) < timeout)
+            timeout = elapsed_ms(&now, &next_heartbeat);
         if (!child_exited && !stop_requested && wait_for_event(timeout) == -1) {
             status = 2;
             break;

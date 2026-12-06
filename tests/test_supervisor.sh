@@ -254,5 +254,104 @@ else
     bad "bad arguments (log path exit=$st)"
 fi
 
+# 9. Health records at a 1 s interval (-i 1): every heartbeat matches the
+#    events logged before it (totals of exits and restarts; for each child
+#    its pid, up/down and starts), RSS values match /proc, and heartbeats
+#    come about 1 s apart. supervisor_stop has the final totals.
+rm -f "$SUPLOG" "$HUBLOG"
+rm -f "$OUT"
+$WRAP "$SUP" -i 1 "$SUPLOG" "hub=$HUB $SOCK $HUBLOG 1" "$SENSOR_CHILD" "$CRASH_CHILD" >"$OUT" 2>&1 &
+SUP_PID=$!
+if wait_for 'supervisor: heartbeat' 2; then
+    BME1=$(pid_of bme280)
+    kill -9 "$BME1"
+    wait_for 'supervisor: started bme280 ' 2
+    n=$(grep -c 'supervisor: heartbeat' "$OUT")
+    wait_for 'supervisor: heartbeat' $((n + 2))
+    HUB1=$(pid_of hub)
+    sup_proc=$(awk '/^VmRSS:/ {print $2}' "/proc/$SUP_PID/status")
+    stop_sup
+    check=$(awk '
+        function num(key, s,   m) {
+            if (!match(s, "\"" key "\":-?[0-9]+")) return -1
+            m = substr(s, RSTART, RLENGTH); sub(/.*:/, "", m); return m + 0
+        }
+        function str(key, s,   m) {
+            if (!match(s, "\"" key "\":\"[a-z0-9_]*\"")) return ""
+            m = substr(s, RSTART, RLENGTH); sub(/^[^:]*:"/, "", m); sub(/"$/, "", m); return m
+        }
+        function ts_ms(   t) {
+            match($0, /"t":"[^"]*"/); t = substr($0, RSTART + 16, 12)
+            return ((substr(t, 1, 2) * 60 + substr(t, 4, 2)) * 60 + substr(t, 7, 6)) * 1000
+        }
+        /"event":"child_start"/ { c = str("child", $0); starts[c]++; up[c] = 1; pid[c] = num("pid", $0)
+                                  if (num("start", $0) > 1) restarts++ }
+        /"event":"child_exit"/ { c = str("child", $0); up[c] = 0; pid[c] = 0; exits++ }
+        /"event":"heartbeat"/ {
+            hb++
+            if (num("exits", $0) != exits || num("restarts", $0) != restarts) bad = bad " totals@" NR
+            rest = $0; nkids = 0
+            while (match(rest, /\{"name":"[^}]*\}/)) {
+                kid = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
+                c = str("name", kid); nkids++
+                want_up = up[c] ? "true" : "false"
+                if (kid !~ "\"up\":" want_up ",") bad = bad " up:" c "@" NR
+                if (num("pid", kid) != pid[c] + 0) bad = bad " pid:" c "@" NR
+                if (num("starts", kid) != starts[c]) bad = bad " starts:" c "@" NR
+                # A child that has just exited but is not yet reaped has no
+                # RSS (null) while still "up"; only the crasher is ever caught
+                # like that, so the long-running children must show RSS > 0.
+                if (up[c] && c != "crasher" && num("rss_kb", kid) <= 0) bad = bad " rss:" c "@" NR
+                if (up[c] && c == "crasher" && kid !~ /"rss_kb":(null|[1-9][0-9]*)\}/) bad = bad " rss:" c "@" NR
+                if (!up[c] && kid !~ /"rss_kb":null/) bad = bad " rss-null:" c "@" NR
+                if (c == "crasher" && !up[c]) crasher_down++
+                if (c == "hub") hub_rss = num("rss_kb", kid)
+            }
+            if (nkids != 3) bad = bad " kids@" NR
+            t = ts_ms(); if (hb > 1 && (t - prev_t < 800 || t - prev_t > 1500)) bad = bad " gap@" NR
+            prev_t = t; self_rss = num("rss_kb", $0)
+        }
+        /"event":"supervisor_stop"/ {
+            stopped = 1
+            if (num("exits", $0) != exits || num("restarts", $0) != restarts) bad = bad " stop-totals"
+        }
+        END {
+            if (!stopped) bad = bad " no-stop"
+            if (!crasher_down) bad = bad " crasher-never-down"
+            if (starts["bme280"] != 2) bad = bad " bme280-starts"
+            printf "%d %d %d%s\n", hb, self_rss, hub_rss, bad
+        }' "$SUPLOG")
+    read -r hb self_rss hub_rss problems <<<"$check"
+    # The hub's own RSS from its last heartbeat, to compare with the supervisor's view.
+    hub_self=$(grep '"event":"hub_heartbeat"' "$HUBLOG" | tail -n 1 | sed -n 's/.*"rss_kb":\([0-9]*\).*/\1/p')
+    if [ "$hb" -ge 4 ] && [ -z "$problems" ] && [ "$SUP_STATUS" = 0 ] &&
+       [ -n "$sup_proc" ] && [ $((self_rss * 2)) -gt "$sup_proc" ] && [ "$self_rss" -lt $((sup_proc * 2)) ] &&
+       [ -n "$hub_self" ] && [ $((hub_rss * 2)) -gt "$hub_self" ] && [ "$hub_rss" -lt $((hub_self * 2)) ] &&
+       grep -q "\"name\":\"hub\",\"pid\":$HUB1,\"up\":true" "$SUPLOG"; then
+        ok "supervisor heartbeat records: liveness, starts, totals, RSS, 1 s interval"
+    else
+        bad "supervisor heartbeats (exit=$SUP_STATUS, heartbeats=$hb, self rss=$self_rss vs $sup_proc, hub rss=$hub_rss vs $hub_self, problems: $problems)"
+        cat "$SUPLOG"
+    fi
+else
+    bad "no supervisor heartbeat"
+    [ -n "$SUP_PID" ] && stop_sup
+fi
+
+# 10. Bad -i values exit 1 without starting anything.
+bad_iv=0
+for iv in 0 -5 abc 86401; do
+    $WRAP "$SUP" -i "$iv" "$TMP/x.log" "a=/bin/true" >"$OUT" 2>&1
+    [ $? = 1 ] && grep -q -- '-i wants seconds from 1 to 86400' "$OUT" &&
+        ! grep -q 'supervisor: started' "$OUT" || bad_iv=1
+done
+$WRAP "$SUP" -i >"$OUT" 2>&1
+[ $? = 1 ] || bad_iv=1
+if [ "$bad_iv" = 0 ]; then
+    ok "bad -i values: exit 1, nothing started"
+else
+    bad "bad -i value accepted"
+fi
+
 echo "passed=$pass failed=$fail"
 [ "$fail" = 0 ]

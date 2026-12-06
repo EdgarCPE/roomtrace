@@ -122,3 +122,24 @@ Mutation-checked with five broken supervisors (no PDEATHSIG, no backoff growth, 
 
 ### OPEN
 5c hang detection (hub pipe heartbeat, restart quiet sensors), 5d systemd unit. Children share the supervisor's stdout. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes. Push needs SSH fixed on this machine.
+
+
+## 2026-12-05 (Step 5b)
+
+### STATE
+Step 5b done: hourly health records from the supervisor and the hub. make test, make asan CC=clang, and make memcheck all pass (test_log 1734 checks, test_hub 20/20, test_supervisor 10/10).
+
+### DID
+Added src/rss.c/.h (VmRSS in kB from /proc/<pid>/status; -1 if gone or a zombie). Supervisor: optional "-i seconds" (default 3600, 1..86400); heartbeat record with its uptime, RSS, total child exits and restarts, and per child pid, up, uptime_s, starts, rss_kb (null when not running); supervisor_stop now also has exits and restarts. MAX_CHILDREN lowered from 8 to 4 so a heartbeat fits one log record (we run 3). Hub: optional third argument heartbeat_seconds (default 3600); hub_heartbeat record with uptime, RSS, received, rejected, heartbeats, lost, records, syncs, write_errors, and per-sensor seen/missing/quiet_ms. Counters moved into struct counts. Tests: hub 19 (each hub_heartbeat's received = messages logged + heartbeats, records = records before it, sensor states, RSS within 2x of /proc, gaps 0.9-2.1 s) and 20 (bad interval); supervisor 9 (each heartbeat's totals, and each child's pid, up/down and starts, match the events logged before it; RSS matches /proc and the hub's own report; gaps 0.8-1.5 s; supervisor_stop totals) and 10 (bad -i). Makefile links rss.c into hub and supervisor.
+
+### DECIDED
+No final heartbeat at stop: hub_stop and supervisor_stop carry the final counts, and the existing exact event-sequence tests stay unchanged. A child that has exited but is not yet reaped shows up:true with rss_kb null; that race is inherent (a child can exit between reap and the /proc read), so the test allows null RSS only for the always-exiting crasher child and requires RSS > 0 for long-running children.
+
+### LEARNED
+First run caught that zombie case (crasher up with null RSS). Mutation-checked: restarts not counted, RSS in bytes (supervisor and hub), hub received off by heartbeats, supervisor interval doubled; each fails the new tests. A careless mutant that deleted the line after an "if" changed which statement the if guarded; redone as a no-op statement.
+
+### NEXT FIRST STEP
+5c: hang detection. Hub writes a line per second to a pipe from the supervisor; supervisor restarts the hub after about 10 s of silence and restarts a sensor the hub reports missing.
+
+### OPEN
+5d systemd unit. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes. Push needs SSH fixed on this machine (Steps 3-4 appear pushed).

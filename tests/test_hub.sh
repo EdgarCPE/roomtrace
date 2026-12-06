@@ -515,5 +515,71 @@ else
     bad "bad log path (exit=$BAD_STATUS)"
 fi
 
+# 19. Hourly health record, at a 1 s interval: every hub_heartbeat's counts
+#     match the log (received = messages logged + heartbeats counted;
+#     records = records before it), the sensor states and RSS are right, and
+#     heartbeats come about 1 s apart. A bad interval exits 1.
+rm -f "$LOG" "$LOG.tail" "$OUT"
+$WRAP "$HUB" "$SOCK" "$LOG" 1 >"$OUT" 2>&1 &
+HUB_PID=$!
+if wait_for 'hub: listening' 1; then
+    "$FAKE" "$SOCK" 1 0 '{"bad":1}' >/dev/null
+    "$FAKE" "$SOCK" 1 0 "$(heartbeat 100 bme280 "$TS")" >/dev/null
+    "$FAKE" "$SOCK" 4 1000 >/dev/null # 4 readings over 4 s, seq 0..3
+    wait_for 'hub: heartbeat' 4
+    proc_rss=$(awk '/^VmRSS:/ {print $2}' "/proc/$HUB_PID/status")
+    stop_hub
+    # Check each hub_heartbeat against the records before it.
+    check=$(awk '
+        function num(key,   m) {
+            if (!match($0, "\"" key "\":[0-9]+")) return -1
+            m = substr($0, RSTART, RLENGTH); sub(/.*:/, "", m); return m + 0
+        }
+        function ts_ms(   t) {
+            match($0, /"rx":"[^"]*"/); t = substr($0, RSTART + 17, 12)
+            return ((substr(t, 1, 2) * 60 + substr(t, 4, 2)) * 60 + substr(t, 7, 6)) * 1000
+        }
+        /"msg":/ { msgs++ }
+        /"event":"hub_heartbeat"/ {
+            hb++
+            if (num("received") != msgs + num("heartbeats")) bad = bad " received@" NR
+            if (num("records") != NR - 1) bad = bad " records@" NR
+            if (num("uptime_s") < prev_up) bad = bad " uptime@" NR
+            prev_up = num("uptime_s"); rss = num("rss_kb")
+            t = ts_ms(); if (hb > 1 && (t - prev_t < 900 || t - prev_t > 2100)) bad = bad " gap@" NR
+            prev_t = t; last = $0
+        }
+        END {
+            if (last !~ /"rejected":1,"heartbeats":1,/) bad = bad " last-counts"
+            if (last !~ /\{"sensor":"bme280","seen":true,"missing":false,"quiet_ms":[0-9]+\}/) bad = bad " bme280"
+            if (last !~ /\{"sensor":"veml7700","seen":false,"missing":false,"quiet_ms":null\}/) bad = bad " veml7700"
+            printf "%d %d%s\n", hb, rss, bad
+        }' "$LOG")
+    hb=${check%% *}
+    rest=${check#* }
+    rss=${rest%% *}
+    problems=${rest#"$rss"}
+    if [ "$hb" -ge 3 ] && [ -z "$problems" ] && [ -n "$proc_rss" ] && [ "$rss" -gt 0 ] &&
+       [ $((rss * 2)) -gt "$proc_rss" ] && [ "$rss" -lt $((proc_rss * 2)) ] &&
+       [ "$HUB_STATUS" = 0 ]; then
+        ok "hub heartbeat records: counts, sensor states, RSS, 1 s interval"
+    else
+        bad "hub heartbeat records (exit=$HUB_STATUS, heartbeats=$hb, rss=$rss vs $proc_rss, problems:$problems)"
+        cat "$LOG"
+    fi
+else
+    bad "hub did not start"
+fi
+bad_iv=0
+for iv in 0 -1 abc 86401 ""; do
+    $WRAP "$HUB" "$SOCK" "$LOG" "$iv" >"$OUT" 2>&1
+    [ $? = 1 ] && grep -q 'heartbeat_seconds must be 1 to 86400' "$OUT" || bad_iv=1
+done
+if [ "$bad_iv" = 0 ]; then
+    ok "bad heartbeat interval: exit 1"
+else
+    bad "bad heartbeat interval accepted"
+fi
+
 echo "passed=$pass failed=$fail"
 [ "$fail" = 0 ]

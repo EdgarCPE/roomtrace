@@ -15,8 +15,12 @@
  * while it has unsynced records, and on shutdown. Each record's payload is
  * {"rx":"<hub receive time>", ...}.
  *
- * Usage: hub [socket_path [log_path]]
- *        (defaults RT_SOCK_PATH and RT_LOG_DEFAULT_PATH)
+ * Step 5b: every heartbeat interval (default 3600 s) log a hub_heartbeat
+ * record: uptime, RSS, cumulative counts (received, rejected, heartbeats,
+ * lost, log records appended, fsyncs, write errors) and each sensor's state.
+ *
+ * Usage: hub [socket_path [log_path [heartbeat_seconds]]]
+ *        (defaults RT_SOCK_PATH, RT_LOG_DEFAULT_PATH, 3600)
  * Exit codes: 0 clean shutdown, 1 startup failure, 2 runtime failure
  * (including a failed log fsync: after one, Linux may have dropped the
  * unsynced data, so the hub stops and recovers the log on restart).
@@ -39,9 +43,18 @@
 
 #include "cJSON.h"
 #include "roomtrace_msg.h"
+#include "rss.h"
 #include "rtlog.h"
 
 #define RT_LOG_DEFAULT_PATH "/var/lib/roomtrace/roomtrace.log"
+#define HEARTBEAT_S         3600
+#define HEARTBEAT_MAX_S     86400
+
+/* Cumulative counts since this hub process started. */
+struct counts {
+    unsigned long received, rejected, heartbeats;
+    unsigned long long lost;
+};
 
 static volatile sig_atomic_t stop_requested;
 
@@ -409,6 +422,46 @@ static void check_liveness(const struct timespec *now)
     }
 }
 
+/* Log a hub_heartbeat record: uptime, RSS, counts, and each sensor's state. */
+static void log_heartbeat(const struct counts *k, const struct timespec *started,
+                          const struct timespec *now)
+{
+    char list[RT_LOG_PAYLOAD_MAX], rss[24];
+    size_t used = 0;
+    long kb = rt_rss_kb(0);
+
+    for (size_t i = 0; i < COUNT(sensors); i++) {
+        const struct sensor *s = &sensors[i];
+        char quiet[24];
+        int n;
+
+        if (s->seen)
+            snprintf(quiet, sizeof quiet, "%lld", elapsed_ms(&s->last, now));
+        else
+            strcpy(quiet, "null");
+        n = snprintf(list + used, sizeof list - used,
+                     "%s{\"sensor\":\"%s\",\"seen\":%s,\"missing\":%s,\"quiet_ms\":%s}",
+                     i > 0 ? "," : "", s->name, s->seen ? "true" : "false",
+                     s->missing ? "true" : "false", quiet);
+        if (n < 0 || (size_t)n >= sizeof list - used) {
+            fprintf(stderr, "hub: heartbeat record too long\n");
+            hub_log.write_errors++;
+            return;
+        }
+        used += (size_t)n;
+    }
+    if (kb < 0)
+        strcpy(rss, "null");
+    else
+        snprintf(rss, sizeof rss, "%ld", kb);
+    printf("hub: heartbeat: received=%lu rss %s kB\n", k->received, rss);
+    log_record("\"event\":\"hub_heartbeat\",\"uptime_s\":%lld,\"rss_kb\":%s,"
+               "\"received\":%lu,\"rejected\":%lu,\"heartbeats\":%lu,\"lost\":%llu,"
+               "\"records\":%llu,\"syncs\":%llu,\"write_errors\":%llu,\"sensors\":[%s]",
+               elapsed_ms(started, now) / 1000, rss, k->received, k->rejected, k->heartbeats,
+               k->lost, hub_log.appended, hub_log.syncs, hub_log.write_errors, list);
+}
+
 static void on_signal(int sig)
 {
     (void)sig;
@@ -500,21 +553,33 @@ int main(int argc, char *argv[])
     const char *path = RT_SOCK_PATH;
     const char *log_path = RT_LOG_DEFAULT_PATH;
     struct rt_log_recovery rec;
-    struct timespec last_sync;
+    struct timespec last_sync, started, next_heartbeat;
+    long long interval_ms = HEARTBEAT_S * 1000LL;
     char buf[RT_MSG_MAX + 1];
     cJSON_Hooks hooks = { .malloc_fn = checked_malloc, .free_fn = free };
-    unsigned long received = 0, rejected = 0, heartbeats = 0;
-    unsigned long long lost = 0;
+    struct counts k = { 0 };
     int fd, status = 0;
 
-    if (argc > 3) {
-        fprintf(stderr, "usage: %s [socket_path [log_path]]\n", argv[0]);
+    if (argc > 4) {
+        fprintf(stderr, "usage: %s [socket_path [log_path [heartbeat_seconds]]]\n", argv[0]);
         return 1;
     }
     if (argc >= 2)
         path = argv[1];
-    if (argc == 3)
+    if (argc >= 3)
         log_path = argv[2];
+    if (argc == 4) {
+        char *end;
+        long v;
+
+        errno = 0;
+        v = strtol(argv[3], &end, 10);
+        if (errno != 0 || end == argv[3] || *end != '\0' || v < 1 || v > HEARTBEAT_MAX_S) {
+            fprintf(stderr, "hub: heartbeat_seconds must be 1 to %d\n", HEARTBEAT_MAX_S);
+            return 1;
+        }
+        interval_ms = v * 1000LL;
+    }
     if (setvbuf(stdout, NULL, _IOLBF, 0) != 0) {
         fprintf(stderr, "hub: cannot set line buffering\n");
         return 1;
@@ -532,12 +597,15 @@ int main(int argc, char *argv[])
     if (rec.cut_bytes > 0)
         printf("hub: log recovered: cut %lld bytes after record %llu, saved to %s.tail\n",
                (long long)rec.cut_bytes, rec.records, log_path);
-    if (clock_gettime(CLOCK_MONOTONIC, &last_sync) == -1) {
+    if (clock_gettime(CLOCK_MONOTONIC, &started) == -1) {
         fprintf(stderr, "hub: clock_gettime: %s\n", strerror(errno));
         if (rt_log_close(&hub_log) == -1)
             fprintf(stderr, "hub: cannot close the log\n");
         return 1;
     }
+    last_sync = started;
+    next_heartbeat = started;
+    next_heartbeat.tv_sec += (time_t)(interval_ms / 1000);
     fd = open_socket(path);
     if (fd == -1) {
         if (rt_log_close(&hub_log) == -1)
@@ -575,6 +643,14 @@ int main(int argc, char *argv[])
             }
             last_sync = now;
         }
+        if (elapsed_ms(&next_heartbeat, &now) >= 0) {
+            log_heartbeat(&k, &started, &now);
+            next_heartbeat.tv_sec += (time_t)(interval_ms / 1000);
+            if (elapsed_ms(&next_heartbeat, &now) >= 0) { /* fell far behind */
+                next_heartbeat = now;
+                next_heartbeat.tv_sec += (time_t)(interval_ms / 1000);
+            }
+        }
 
         /* MSG_TRUNC: n is the datagram's real length, even if it didn't fit. */
         n = recv(fd, buf, RT_MSG_MAX, MSG_TRUNC);
@@ -586,29 +662,29 @@ int main(int argc, char *argv[])
             break;
         }
         if (n == 0) {
-            rejected++;
+            k.rejected++;
             printf("hub: reject empty datagram\n");
             continue;
         }
         if (n > RT_MSG_MAX) {
-            rejected++;
+            k.rejected++;
             printf("hub: reject oversized datagram (%zd bytes)\n", n);
             continue;
         }
         buf[n] = '\0';
         why = check_message(buf, (size_t)n, &msg);
         if (why != NULL) {
-            rejected++;
+            k.rejected++;
             printf("hub: reject invalid message (%s): %s\n", why, buf);
             continue;
         }
-        received++;
+        k.received++;
         if (clock_gettime(CLOCK_MONOTONIC, &now) == -1) {
             fprintf(stderr, "hub: clock_gettime: %s\n", strerror(errno));
             status = 2;
             break;
         }
-        lost += track(&msg, &now);
+        k.lost += track(&msg, &now);
         if (msg.type != MSG_HEARTBEAT)
             log_record("\"msg\":%s", buf);
         if (msg.type == MSG_READING) {
@@ -617,7 +693,7 @@ int main(int argc, char *argv[])
             printf("hub: status %s %s%s%s\n", sensors[msg.sensor].name, msg.state,
                    msg.detail[0] != '\0' ? ": " : "", msg.detail);
         } else {
-            heartbeats++;
+            k.heartbeats++;
         }
     }
 
@@ -630,10 +706,10 @@ int main(int argc, char *argv[])
         status = 2;
     }
     printf("hub: shutdown received=%lu rejected=%lu heartbeats=%lu lost=%llu\n",
-           received, rejected, heartbeats, lost);
+           k.received, k.rejected, k.heartbeats, k.lost);
     log_record("\"event\":\"hub_stop\",\"received\":%lu,\"rejected\":%lu,"
                "\"heartbeats\":%lu,\"lost\":%llu,\"exit\":%d",
-               received, rejected, heartbeats, lost, status);
+               k.received, k.rejected, k.heartbeats, k.lost, status);
     if (log_broken)
         status = 2;
     if (rt_log_close(&hub_log) == -1)

@@ -10,13 +10,13 @@ CJSON    := third_party/cjson
 
 all: $(HUB_BIN) $(FAKE_BIN) $(LOG_TEST) $(SUP_BIN)
 
-$(HUB_BIN): src/hub.c src/rtlog.c src/rtlog.h $(CJSON)/cJSON.c $(CJSON)/cJSON.h $(HDRS)
+$(HUB_BIN): src/hub.c src/rtlog.c src/rtlog.h src/rss.c src/rss.h $(CJSON)/cJSON.c $(CJSON)/cJSON.h $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -I$(CJSON) src/hub.c src/rtlog.c $(CJSON)/cJSON.c -o $@ -lm
+	$(CC) $(CFLAGS) -I$(CJSON) src/hub.c src/rtlog.c src/rss.c $(CJSON)/cJSON.c -o $@ -lm
 
-$(SUP_BIN): src/supervisor.c src/rtlog.c src/rtlog.h $(HDRS)
+$(SUP_BIN): src/supervisor.c src/rtlog.c src/rtlog.h src/rss.c src/rss.h $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) src/supervisor.c src/rtlog.c -o $@
+	$(CC) $(CFLAGS) src/supervisor.c src/rtlog.c src/rss.c -o $@
 
 $(LOG_TEST): tests/test_log.c src/rtlog.c src/rtlog.h
 	@mkdir -p build
