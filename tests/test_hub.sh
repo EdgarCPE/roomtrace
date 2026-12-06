@@ -746,6 +746,72 @@ else
     bad "hub did not start"
 fi
 
+# 29. NUL bytes: every datagram with a NUL anywhere is rejected for that
+#     reason, including a complete valid reading with a NUL and junk (or a
+#     second reading) after it, which a C-string parse would accept. They
+#     are sent between valid readings (seq 0..8) and carry seqs that would
+#     look like a gap or a restart if they were tracked: every valid reading
+#     is logged once, in order, with no lost or restarted events; no NUL
+#     reaches the log or the output; the hub keeps running and exits 0.
+NULDIR=$TMP/nul
+mkdir -p "$NULDIR"
+nul_case() { # name, then printf format and args; writes $NULDIR/<name>
+    local name=$1
+    shift
+    # shellcheck disable=SC2059 # the format is the point
+    printf "$@" >"$NULDIR/$name"
+}
+HB5=$(heartbeat 5 bme280 "$TS") # reading + NUL + heartbeat fits in RT_MSG_MAX
+nul_case end        '%s\000' "$(reading 1 bme280 temperature "$TS" 21.5 C)"
+nul_case junk_after '%s\000garbage' "$(reading 2 bme280 temperature "$TS" 21.5 C)"
+nul_case smuggled   '%s\000%s' "$(reading 3 bme280 temperature "$TS" 21.5 C)" "$HB5"
+nul_case start      '\000%s' "$(reading 4 bme280 temperature "$TS" 21.5 C)"
+nul_case in_string  '%s' "$(reading 100 bme280 temperature "$TS" 21.5 C)"
+nul_case in_number  '%s' "$(reading 0 bme280 temperature "$TS" 21.5 C)"
+# NUL inside the sensor name and inside the value (same lengths, byte replaced).
+sed -i 's/"bme280"/"bme\x00280"/' "$NULDIR/in_string"
+sed -i 's/"value":21.5/"value":21\x00.5/' "$NULDIR/in_number"
+nul_case one        '\000'
+head -c 256 /dev/zero >"$NULDIR/all_256" # RT_MSG_MAX NULs
+CASES="end junk_after smuggled start in_string in_number one all_256"
+ncases=0
+for c in $CASES; do
+    ncases=$((ncases + 1))
+    [ "$(tr -cd '\000' <"$NULDIR/$c" | wc -c)" -ge 1 ] || bad "setup: $c has no NUL byte"
+    # Within RT_MSG_MAX, so the NUL check is what rejects it, not the size.
+    [ "$(stat -c %s "$NULDIR/$c")" -le 256 ] || bad "setup: $c is over 256 bytes"
+done
+if start_hub; then
+    seq_v=0
+    "$FAKE" "$SOCK" 1 0 "$(reading $seq_v bme280 temperature "$TS" 21.5 C)" >/dev/null
+    for c in $CASES; do
+        "$FAKE" "$SOCK" 1 0 "@file:$NULDIR/$c" >"$TMP/fake.out"
+        grep -q 'sent=1 failed=0' "$TMP/fake.out" || bad "setup: $c not sent"
+        seq_v=$((seq_v + 1))
+        "$FAKE" "$SOCK" 1 0 "$(reading $seq_v bme280 temperature "$TS" 21.5 C)" >/dev/null
+    done
+    wait_readings $((seq_v + 1))
+    stop_hub
+    new=$(tail -n +$((LOG_BASE + 1)) "$LOG")
+    logged=$(sed -n 's/.*"msg":{"type":"reading","seq":\([0-9]*\),.*/\1/p' <<<"$new" | tr '\n' ' ')
+    want=$(seq 0 "$seq_v" | tr '\n' ' ')
+    nuls_log=$(tail -n +$((LOG_BASE + 1)) "$LOG" | tr -cd '\000' | wc -c)
+    nuls_out=$(tr -cd '\000' <"$OUT" | wc -c)
+    rejects=$(grep -c '^hub: reject invalid message (contains a NUL byte)' "$OUT")
+    if [ "$HUB_STATUS" = 0 ] && [ "$logged" = "$want" ] && [ "$rejects" = "$ncases" ] &&
+       [ "$(grep -c '^hub: reject' "$OUT")" = "$ncases" ] &&
+       grep -q "received=$((seq_v + 1)) rejected=$ncases heartbeats=0 lost=0\$" "$OUT" &&
+       ! grep -qE 'messages_lost|sensor_restarted' <<<"$new" &&
+       ! grep -qE 'lost [0-9]+ message|seq reset' "$OUT" &&
+       [ "$nuls_log" = 0 ] && [ "$nuls_out" = 0 ]; then
+        ok "NUL bytes: all $ncases cases rejected; readings 0-$seq_v logged in order, untouched"
+    else
+        bad "NUL bytes (exit=$HUB_STATUS logged=[$logged] rejects=$rejects NULs in log=$nuls_log output=$nuls_out)"
+    fi
+else
+    bad "hub did not start"
+fi
+
 # Rotation tests use their own log directory and a 4 KB limit.
 MAIN_LOG=$LOG
 mkdir -p "$TMP/rot"

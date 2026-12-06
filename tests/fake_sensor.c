@@ -6,7 +6,9 @@
  * RT_READING_FMT, with seq 0, 1, 2, ... raw_message "@heartbeat" instead
  * sends BME280 heartbeats built with RT_HEARTBEAT_FMT, and "@status" sends
  * VEML7700 "ok" status messages built with RT_STATUS_FMT (empty detail), so
- * the header's sender formats are tested too. Any other raw_message is sent
+ * the header's sender formats are tested too. "@file:PATH" sends the bytes
+ * of file PATH exactly, NUL bytes included (up to 2 * RT_MSG_MAX, so an
+ * oversized datagram can be sent too). Any other raw_message is sent
  * exactly as given (for bad-input and hand-built message tests).
  * Send failures are counted, not fatal, matching the sensor contract.
  */
@@ -59,8 +61,30 @@ static void sleep_ms(long ms)
         ;
 }
 
+/* Read file name into buf (at most cap bytes). Length, or -1 (reported). */
+static long read_bytes(const char *name, char *buf, size_t cap)
+{
+    FILE *f = fopen(name, "rb");
+    size_t n;
+    int bad;
+
+    if (f == NULL) {
+        fprintf(stderr, "fake_sensor: %s: %s\n", name, strerror(errno));
+        return -1;
+    }
+    n = fread(buf, 1, cap, f);
+    bad = ferror(f) || (n == cap && getc(f) != EOF);
+    if (fclose(f) == EOF || bad) {
+        fprintf(stderr, "fake_sensor: %s: cannot read, or over %zu bytes\n", name, cap);
+        return -1;
+    }
+    return (long)n;
+}
+
 int main(int argc, char *argv[])
 {
+    static char file_msg[2 * RT_MSG_MAX];
+    long file_len = -1;
     struct sockaddr_un addr;
     char msg[RT_MSG_MAX];
     char ts[RT_TS_LEN + 1];
@@ -72,6 +96,11 @@ int main(int argc, char *argv[])
         fprintf(stderr, "usage: %s <socket_path> <count> <interval_ms> [raw_message]\n",
                 argv[0]);
         return 1;
+    }
+    if (argc == 5 && strncmp(argv[4], "@file:", 6) == 0) {
+        file_len = read_bytes(argv[4] + 6, file_msg, sizeof file_msg);
+        if (file_len == -1)
+            return 1;
     }
     if (strlen(argv[1]) >= sizeof addr.sun_path) {
         fprintf(stderr, "fake_sensor: socket path too long\n");
@@ -92,8 +121,11 @@ int main(int argc, char *argv[])
         size_t len;
         ssize_t n;
 
-        if (argc == 5 && strcmp(argv[4], "@heartbeat") != 0 &&
-            strcmp(argv[4], "@status") != 0) {
+        if (file_len >= 0) {
+            out = file_msg;
+            len = (size_t)file_len;
+        } else if (argc == 5 && strcmp(argv[4], "@heartbeat") != 0 &&
+                   strcmp(argv[4], "@status") != 0) {
             out = argv[4];
             len = strlen(out);
         } else {

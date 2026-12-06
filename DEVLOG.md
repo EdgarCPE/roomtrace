@@ -269,3 +269,24 @@ Item 5: a NUL-byte rejection test (a fake-sensor option to send arbitrary bytes)
 
 ### OPEN
 install.sh does not install rtlogcat (run it from build/ on the Pi). Late-starting silent sensor gap (item 3 entry). Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.
+
+
+## 2026-12-06 (NUL-byte rejection test)
+
+### STATE
+The hub's NUL-byte rejection is tested. make test, make asan CC=clang, make memcheck, and make test CC="gcc -m32" all pass (test_log 10492 checks, test_hub 30/30, test_supervisor 17/17, test_deploy 6/6, test_logcat 15/15; memcheck does not run test_deploy).
+
+### DID
+No product code changed: check_message has rejected any NUL byte since Step 3, but nothing tested it, because fake_sensor took its message from argv. tests/fake_sensor.c: "@file:PATH" sends a file's bytes exactly, NULs included (up to 2 * RT_MSG_MAX). tests/test_hub.sh 29: 8 NUL cases (NUL at end, valid reading + NUL + junk, valid reading + NUL + heartbeat, NUL first, NUL in the sensor name, NUL in the value, one NUL, 256 NULs), each sent between valid readings 0-8 and carrying a seq that would look like a gap or restart if tracked. All 8 rejected for "contains a NUL byte"; readings 0-8 logged once, in order; no messages_lost or sensor_restarted; no NUL in the log or the output; exit 0. Setup checks each case has a NUL, is within 256 bytes, and was sent.
+
+### DECIDED
+Test the existing check rather than add code. Require the NUL reason specifically, so the test pins down which check does the work.
+
+### LEARNED
+My first "smuggled" case was two readings (271 bytes), so the hub rejected it as oversized before the NUL check; now a reading plus a heartbeat (221 bytes), with a size guard in setup. Mutation-checked: without the NUL check the messages are still rejected (cJSON stops at the NUL and the hub's trailing-data check catches the rest), a second layer, but the test fails on the reason. With strlen instead of the received length (the C-string bug), readings 1-3 were logged twice; caught.
+
+### NEXT FIRST STEP
+Items 6-7 on the Pi with Leen: first Pi run, then the power-pull test.
+
+### OPEN
+The reject line prints the message with %s, so it stops at a NUL (safe, but other control bytes are printed as sent). Late-starting silent sensor gap (item 3 entry). install.sh does not install rtlogcat. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.
