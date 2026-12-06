@@ -353,5 +353,181 @@ else
     bad "bad -i value accepted"
 fi
 
+# Number of pipe fds a process holds (below 1000: valgrind keeps its own
+# pipes above that).
+pipes() {
+    local n=0 fd
+    for fd in /proc/"$1"/fd/*; do
+        [ "${fd##*/}" -lt 1000 ] 2>/dev/null || continue
+        case $(readlink "$fd" 2>/dev/null) in pipe:*) n=$((n + 1)) ;; esac
+    done
+    echo "$n"
+}
+
+# Like start_sup, with supervisor options first: start_sup_opts N "OPTS" CHILD...
+start_sup_opts() {
+    local n=$1 opts=$2
+    shift 2
+    rm -f "$OUT"
+    # shellcheck disable=SC2086 # options split on purpose
+    $WRAP "$SUP" $opts "$SUPLOG" "$@" >"$OUT" 2>&1 &
+    SUP_PID=$!
+    wait_for 'supervisor: started ' "$n"
+}
+
+# 11. A healthy hub is never killed by the watchdog (timeout 2 s, so its
+#     "alive" lines must keep coming), only the hub gets the pipe and
+#     RT_WATCHDOG_FD, and the supervisor holds exactly one pipe.
+rm -f "$SUPLOG" "$HUBLOG"
+if start_sup_opts 2 "-w 2 -g 3" "$HUB_CHILD" "$SENSOR_CHILD"; then
+    HUB1=$(pid_of hub)
+    BME1=$(pid_of bme280)
+    sleep 6
+    sup_pipes=$(pipes "$SUP_PID")
+    hub_fd3=$(readlink "/proc/$HUB1/fd/3")
+    bme_pipes=$(pipes "$BME1")
+    hub_env=$(tr '\0' '\n' <"/proc/$HUB1/environ" | grep -c '^RT_WATCHDOG_FD=3$')
+    bme_env=$(tr '\0' '\n' <"/proc/$BME1/environ" | grep -c '^RT_WATCHDOG_FD=')
+    stop_sup
+    if ! grep -q 'watchdog: killing' "$OUT" && [ "$(pid_of hub)" = "$HUB1" ] &&
+       [ "$sup_pipes" = 1 ] && [ "${hub_fd3#pipe:}" != "$hub_fd3" ] && [ "$bme_pipes" = 0 ] &&
+       [ "$hub_env" = 1 ] && [ "$bme_env" = 0 ] && [ "$SUP_STATUS" = 0 ]; then
+        ok "healthy hub not killed; only the hub gets the watchdog pipe"
+    else
+        bad "healthy hub (exit=$SUP_STATUS, sup pipes=$sup_pipes, hub fd3=$hub_fd3, bme280 pipes=$bme_pipes, env hub=$hub_env bme280=$bme_env)"
+    fi
+else
+    bad "supervisor did not start its children"
+fi
+
+# 12. Hung hub (SIGSTOP): killed after ~2 s of silence, restarted, and
+#     readings resume. The supervisor still holds exactly one pipe.
+rm -f "$SUPLOG" "$HUBLOG"
+if start_sup_opts 2 "-w 2 -g 3" "$HUB_CHILD" "$SENSOR_CHILD" && wait_for 'hub: recv' 1; then
+    HUB1=$(pid_of hub)
+    kill -STOP "$HUB1"
+    if wait_for "supervisor: watchdog: killing hub (pid $HUB1): silent" 1 &&
+       wait_for "supervisor: hub (pid $HUB1) was killed by signal 9" 1 &&
+       wait_for 'supervisor: started hub ' 2; then
+        recv_before=$(grep -c 'hub: recv' "$OUT")
+        wait_for 'hub: recv' $((recv_before + 2))
+        HUB2=$(pid_of hub)
+        sup_pipes=$(pipes "$SUP_PID")
+        stop_sup
+        quiet=$(sed -n 's/.*"event":"watchdog_kill","child":"hub".*"reason":"silent","quiet_ms":\([0-9]*\).*/\1/p' "$SUPLOG")
+        if [ "$HUB2" != "$HUB1" ] && [ "$(grep -c 'hub: recv' "$OUT")" -ge $((recv_before + 2)) ] &&
+           [ -n "$quiet" ] && [ "$quiet" -ge 2000 ] && [ "$quiet" -lt 4000 ] &&
+           [ "$sup_pipes" = 1 ] && [ "$SUP_STATUS" = 0 ]; then
+            ok "hung hub killed by watchdog and restarted; readings resume"
+        else
+            bad "hung hub restart (exit=$SUP_STATUS, quiet=$quiet, pipes=$sup_pipes)"
+        fi
+    else
+        bad "hung hub not killed"
+        stop_sup
+    fi
+else
+    bad "supervisor did not start its children"
+fi
+
+# 13. Hung sensor (SIGSTOP): the hub reports it missing after 5 s, the
+#     supervisor kills and restarts it, and the hub reports it back.
+rm -f "$SUPLOG" "$HUBLOG"
+if start_sup_opts 2 "-w 3 -g 5" "$HUB_CHILD" "$SENSOR_CHILD" && wait_for 'hub: recv' 1; then
+    BME1=$(pid_of bme280)
+    kill -STOP "$BME1"
+    if wait_for 'hub: bme280 missing' 1 $((LIMIT + 80)) &&
+       wait_for "supervisor: watchdog: killing bme280 (pid $BME1): missing" 1 &&
+       wait_for "supervisor: bme280 (pid $BME1) was killed by signal 9" 1 &&
+       wait_for 'supervisor: started bme280 ' 2 &&
+       wait_for 'hub: bme280 back after' 1 && wait_for 'supervisor: watchdog: hub reports bme280 back' 1; then
+        stop_sup
+        if [ "$SUP_STATUS" = 0 ] && ! grep -q 'watchdog: killing hub' "$OUT" &&
+           grep -q '"event":"watchdog_kill","child":"bme280",.*"reason":"missing"' "$SUPLOG"; then
+            ok "hung sensor reported by hub, killed and restarted"
+        else
+            bad "hung sensor (exit=$SUP_STATUS)"
+        fi
+    else
+        bad "hung sensor not handled"
+        stop_sup
+    fi
+else
+    bad "supervisor did not start its children"
+fi
+
+# 14. A hub that never reports (here a program that ignores the pipe) is
+#     killed when the startup grace (2 s) runs out, every time it starts.
+rm -f "$SUPLOG"
+if start_sup_opts 1 "-w 1 -g 2" "hub=/bin/sleep 1000" &&
+   wait_for 'supervisor: watchdog: killing hub (pid [0-9]*): no report since start' 2 $((LIMIT + 60)); then
+    stop_sup
+    n=$(grep -c '"event":"watchdog_kill","child":"hub",.*"reason":"no report since start","quiet_ms":[2-3][0-9][0-9][0-9]}' "$SUPLOG")
+    if [ "$n" -ge 2 ] && [ "$SUP_STATUS" = 0 ]; then
+        ok "silent new hub killed after startup grace"
+    else
+        bad "startup grace (exit=$SUP_STATUS, kills with quiet 2-4 s: $n)"
+    fi
+else
+    bad "silent new hub not killed"
+    [ -n "$SUP_PID" ] && stop_sup
+fi
+
+# 15. Watchdog line handling, with a scripted hub: a "missing" for a sensor
+#     up under 5 s is ignored; unknown children, the hub itself and unknown
+#     lines are ignored; "back" is reported; a "missing" for a sensor up
+#     over 5 s kills it. The scripted hub, sending "alive" every 0.5 s, is
+#     never killed.
+cat >"$TMP/fakehub.sh" <<'EOF'
+echo alive >&3
+echo "missing bme280" >&3
+echo "missing nosuch" >&3
+echo "missing hub" >&3
+echo "bogus" >&3
+echo "back bme280" >&3
+i=0
+while [ $i -lt 14 ]; do echo alive >&3; sleep 0.5; i=$((i + 1)); done
+echo "missing bme280" >&3
+while :; do echo alive >&3; sleep 0.5; done
+EOF
+rm -f "$SUPLOG"
+if start_sup_opts 2 "-w 2 -g 3" "hub=/bin/bash $TMP/fakehub.sh" "bme280=$FAKE $TMP/none.sock 1000000 1000"; then
+    BME1=$(pid_of bme280)
+    if wait_for "supervisor: watchdog: killing bme280 (pid $BME1): missing" 1 $((LIMIT + 100)) &&
+       wait_for 'supervisor: started bme280 ' 2; then
+        stop_sup
+        if grep -q 'supervisor: watchdog: bme280 missing, but up only [0-9]* ms; not killing' "$OUT" &&
+           grep -q 'supervisor: watchdog: hub reports nosuch missing, but no such child' "$OUT" &&
+           grep -q 'supervisor: watchdog: hub reports hub missing, but no such child' "$OUT" &&
+           grep -q 'supervisor: watchdog: unknown line from hub: bogus' "$OUT" &&
+           grep -q 'supervisor: watchdog: hub reports bme280 back' "$OUT" &&
+           [ "$(grep -c 'watchdog: killing' "$OUT")" = 1 ] && [ "$SUP_STATUS" = 0 ]; then
+            ok "watchdog line handling: early, unknown, self, bogus, back, missing"
+        else
+            bad "watchdog line handling (exit=$SUP_STATUS)"
+        fi
+    else
+        bad "scripted missing report not acted on"
+        stop_sup
+    fi
+else
+    bad "supervisor did not start its children"
+fi
+
+# 16. Bad -w and -g values exit 1 without starting anything.
+bad_wg=0
+for opt in -w -g; do
+    for v in 0 abc 86401; do
+        $WRAP "$SUP" "$opt" "$v" "$TMP/x.log" "a=/bin/true" >"$OUT" 2>&1
+        [ $? = 1 ] && grep -q -- "$opt wants seconds from 1 to 86400" "$OUT" &&
+            ! grep -q 'supervisor: started' "$OUT" || bad_wg=1
+    done
+done
+if [ "$bad_wg" = 0 ]; then
+    ok "bad -w and -g values: exit 1, nothing started"
+else
+    bad "bad -w or -g value accepted"
+fi
+
 echo "passed=$pass failed=$fail"
 [ "$fail" = 0 ]

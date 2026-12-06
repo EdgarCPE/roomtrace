@@ -581,5 +581,67 @@ else
     bad "bad heartbeat interval accepted"
 fi
 
+# 21. Watchdog lines (RT_WATCHDOG_FD): "alive" first and at least every
+#     ~1.5 s, then "missing bme280" when it goes quiet and "back bme280"
+#     when it returns, and nothing else.
+WD=$TMP/wd.out
+rm -f "$OUT" "$WD"
+RT_WATCHDOG_FD=3 $WRAP "$HUB" "$SOCK" "$LOG" 3>"$WD" >"$OUT" 2>&1 &
+HUB_PID=$!
+if wait_for 'hub: listening' 1; then
+    start=$(date +%s%N)
+    "$FAKE" "$SOCK" 1 0 "$(reading 0 bme280 temperature "$TS" 21.5 C)" >/dev/null
+    SAVED_LIMIT=$LIMIT
+    LIMIT=$((LIMIT + 80))
+    wait_for 'hub: bme280 missing' 1
+    LIMIT=$SAVED_LIMIT
+    "$FAKE" "$SOCK" 1 0 "$(reading 1 bme280 temperature "$TS" 21.5 C)" >/dev/null
+    wait_for 'hub: bme280 back after' 1
+    stop_hub
+    secs=$(( ($(date +%s%N) - start) / 1000000000 ))
+    alive=$(grep -cx 'alive' "$WD")
+    others=$(grep -vx 'alive' "$WD" | tr '\n' '|')
+    if [ "$(head -n 1 "$WD")" = alive ] && [ "$others" = "missing bme280|back bme280|" ] &&
+       [ "$alive" -ge $((secs * 2 / 3)) ] && [ "$HUB_STATUS" = 0 ]; then
+        ok "watchdog lines: alive, missing, back"
+    else
+        bad "watchdog lines (exit=$HUB_STATUS, alive=$alive in ${secs}s, others=$others)"
+    fi
+else
+    bad "hub did not start"
+fi
+
+# 22. A bad RT_WATCHDOG_FD exits 1 before doing anything.
+bad_fd=0
+for v in abc 2 -1 99 ""; do
+    rm -f "$SOCK"
+    RT_WATCHDOG_FD=$v $WRAP "$HUB" "$SOCK" "$LOG" >"$OUT" 2>&1
+    [ $? = 1 ] && grep -q 'RT_WATCHDOG_FD' "$OUT" && [ ! -e "$SOCK" ] || bad_fd=1
+done
+if [ "$bad_fd" = 0 ]; then
+    ok "bad RT_WATCHDOG_FD: exit 1"
+else
+    bad "bad RT_WATCHDOG_FD accepted"
+fi
+
+# 23. If the supervisor's end of the pipe closes, the hub keeps working
+#     (no SIGPIPE death): it stops the watchdog lines and still receives.
+rm -f "$OUT"
+RT_WATCHDOG_FD=3 $WRAP "$HUB" "$SOCK" "$LOG" 3> >(exec true) >"$OUT" 2>&1 &
+HUB_PID=$!
+if wait_for 'hub: listening' 1 && wait_for 'hub: watchdog pipe: Broken pipe' 1; then
+    "$FAKE" "$SOCK" 1 0 >/dev/null
+    wait_for 'hub: recv' 1
+    stop_hub
+    if grep -q 'hub: recv' "$OUT" && [ "$HUB_STATUS" = 0 ]; then
+        ok "closed watchdog pipe: hub keeps running"
+    else
+        bad "closed watchdog pipe (exit=$HUB_STATUS)"
+    fi
+else
+    bad "closed watchdog pipe: hub died or no EPIPE report"
+    [ -n "$HUB_PID" ] && stop_hub
+fi
+
 echo "passed=$pass failed=$fail"
 [ "$fail" = 0 ]

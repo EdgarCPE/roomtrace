@@ -19,6 +19,13 @@
  * record: uptime, RSS, cumulative counts (received, rejected, heartbeats,
  * lost, log records appended, fsyncs, write errors) and each sensor's state.
  *
+ * Step 5c: if RT_WATCHDOG_FD is set (the supervisor does this), write lines to
+ * that fd for the supervisor's watchdog: "alive" at least once a second,
+ * "missing <sensor>" and "back <sensor>" when a sensor goes quiet and
+ * returns. The fd is non-blocking, so a supervisor that stops reading cannot
+ * stall the hub (lines are dropped), and SIGPIPE is ignored, so a closed pipe
+ * only turns the watchdog lines off.
+ *
  * Usage: hub [socket_path [log_path [heartbeat_seconds]]]
  *        (defaults RT_SOCK_PATH, RT_LOG_DEFAULT_PATH, 3600)
  * Exit codes: 0 clean shutdown, 1 startup failure, 2 runtime failure
@@ -27,6 +34,7 @@
  */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -310,6 +318,59 @@ static long long elapsed_ms(const struct timespec *a, const struct timespec *b)
     return (long long)(b->tv_sec - a->tv_sec) * 1000 + (b->tv_nsec - a->tv_nsec) / 1000000;
 }
 
+/* Watchdog pipe to the supervisor, or -1. */
+static int wd_fd = -1;
+static unsigned long wd_dropped;
+
+/* Send one line to the supervisor's watchdog, if there is one. */
+static void watchdog_send(const char *line)
+{
+    size_t len = strlen(line);
+    ssize_t n;
+
+    if (wd_fd == -1)
+        return;
+    /* Lines are far shorter than PIPE_BUF, so each write is all or nothing. */
+    while ((n = write(wd_fd, line, len)) == -1 && errno == EINTR)
+        ;
+    if (n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        wd_dropped++; /* supervisor not reading: drop rather than stall */
+        return;
+    }
+    if (n == -1) {
+        fprintf(stderr, "hub: watchdog pipe: %s; no more watchdog lines\n", strerror(errno));
+        if (close(wd_fd) == -1)
+            fprintf(stderr, "hub: cannot close watchdog pipe: %s\n", strerror(errno));
+        wd_fd = -1;
+    }
+}
+
+/* Take the watchdog fd from RT_WATCHDOG_FD, if set. 0, or -1 if it is bad. */
+static int watchdog_open(void)
+{
+    const char *v = getenv("RT_WATCHDOG_FD");
+    char *end;
+    long fd;
+    int fl;
+
+    if (v == NULL)
+        return 0;
+    errno = 0;
+    fd = strtol(v, &end, 10);
+    if (errno != 0 || end == v || *end != '\0' || fd < 3 || fd > 1023) {
+        fprintf(stderr, "hub: bad RT_WATCHDOG_FD \"%s\"\n", v);
+        return -1;
+    }
+    fl = fcntl((int)fd, F_GETFL);
+    if (fl == -1 || fcntl((int)fd, F_SETFL, fl | O_NONBLOCK) == -1 ||
+        fcntl((int)fd, F_SETFD, FD_CLOEXEC) == -1) {
+        fprintf(stderr, "hub: cannot use RT_WATCHDOG_FD %ld: %s\n", fd, strerror(errno));
+        return -1;
+    }
+    wd_fd = (int)fd;
+    return 0;
+}
+
 /* The hub's log. log_broken is set once it must not be used again. */
 static struct rt_log hub_log;
 static int log_broken;
@@ -395,6 +456,12 @@ static unsigned long long track(const struct message *msg, const struct timespec
         printf("hub: %s back after %lld ms\n", s->name, gap);
         log_record("\"event\":\"sensor_back\",\"sensor\":\"%s\",\"after_ms\":%lld",
                    s->name, gap);
+        {
+            char line[32];
+
+            snprintf(line, sizeof line, "back %s\n", s->name);
+            watchdog_send(line);
+        }
     }
     s->seen = 1;
     s->missing = 0;
@@ -418,6 +485,12 @@ static void check_liveness(const struct timespec *now)
             printf("hub: %s missing: nothing heard for %lld ms\n", s->name, quiet);
             log_record("\"event\":\"sensor_missing\",\"sensor\":\"%s\",\"quiet_ms\":%lld",
                        s->name, quiet);
+            {
+                char line[32];
+
+                snprintf(line, sizeof line, "missing %s\n", s->name);
+                watchdog_send(line);
+            }
         }
     }
 }
@@ -483,6 +556,10 @@ static int install_handlers(void)
     if (sigemptyset(&sa.sa_mask) == -1)
         return -1;
     if (sigaction(SIGTERM, &sa, NULL) == -1 || sigaction(SIGINT, &sa, NULL) == -1)
+        return -1;
+    /* A closed watchdog pipe must give EPIPE, not kill the hub. */
+    sa.sa_handler = SIG_IGN;
+    if (sigaction(SIGPIPE, &sa, NULL) == -1)
         return -1;
     return 0;
 }
@@ -553,7 +630,7 @@ int main(int argc, char *argv[])
     const char *path = RT_SOCK_PATH;
     const char *log_path = RT_LOG_DEFAULT_PATH;
     struct rt_log_recovery rec;
-    struct timespec last_sync, started, next_heartbeat;
+    struct timespec last_sync, started, next_heartbeat, last_alive;
     long long interval_ms = HEARTBEAT_S * 1000LL;
     char buf[RT_MSG_MAX + 1];
     cJSON_Hooks hooks = { .malloc_fn = checked_malloc, .free_fn = free };
@@ -589,6 +666,8 @@ int main(int argc, char *argv[])
         return 1;
     }
     cJSON_InitHooks(&hooks);
+    if (watchdog_open() == -1)
+        return 1;
 
     /* Recover the log before accepting anything new. */
     if (rt_log_open(&hub_log, log_path, &rec) == -1)
@@ -617,6 +696,8 @@ int main(int argc, char *argv[])
         log_record("\"event\":\"log_recovered\",\"kept\":%llu,\"cut_bytes\":%lld",
                    rec.records, (long long)rec.cut_bytes);
     printf("hub: listening on %s\n", path);
+    watchdog_send("alive\n");
+    last_alive = started;
 
     while (!stop_requested) {
         struct message msg;
@@ -631,6 +712,11 @@ int main(int argc, char *argv[])
             break;
         }
         check_liveness(&now);
+        /* Every 500 ms at most, so the gap stays under ~1.5 s (1 s recv timeout). */
+        if (elapsed_ms(&last_alive, &now) >= 500) {
+            watchdog_send("alive\n");
+            last_alive = now;
+        }
         if (log_broken) {
             fprintf(stderr, "hub: the log cannot be used safely; stopping\n");
             status = 2;
@@ -697,6 +783,12 @@ int main(int argc, char *argv[])
         }
     }
 
+    if (wd_fd != -1 && close(wd_fd) == -1) {
+        fprintf(stderr, "hub: cannot close watchdog pipe: %s\n", strerror(errno));
+        status = 2;
+    }
+    if (wd_dropped > 0)
+        printf("hub: %lu watchdog lines dropped (supervisor not reading)\n", wd_dropped);
     if (close(fd) == -1) {
         report("cannot close socket for", path);
         status = 2;

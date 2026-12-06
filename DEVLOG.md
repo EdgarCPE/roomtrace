@@ -143,3 +143,24 @@ First run caught that zombie case (crasher up with null RSS). Mutation-checked: 
 
 ### OPEN
 5d systemd unit. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes. Push needs SSH fixed on this machine (Steps 3-4 appear pushed).
+
+
+## 2026-12-05 (Step 5c)
+
+### STATE
+Step 5c done: watchdog for a hung hub or sensor. make test, make asan CC=clang, and make memcheck all pass (test_log 1734 checks, test_hub 23/23, test_supervisor 16/16).
+
+### DID
+Supervisor gives only the child named "hub" a pipe on fd 3 (RT_WATCHDOG_FD=3; unset for other children), made with pipe() + FD_CLOEXEC (pipe2 is not POSIX), read end non-blocking and watched in pselect(). Hub writes "alive" every 500 ms at most (gap under ~1.5 s), "missing <sensor>" and "back <sensor>"; its end is non-blocking (lines dropped if the supervisor stops reading) and SIGPIPE is ignored. Supervisor SIGKILLs the hub after -w seconds of silence (default 10) or -g seconds without a first line (default 120, for log recovery), and SIGKILLs a sensor the hub reports missing if it has been up at least 5 s; the normal restart with backoff follows. watchdog_kill events logged with reason and quiet_ms. Tests: hub 21-23 (line sequence and rate, bad RT_WATCHDOG_FD, closed pipe), supervisor 11-16 (healthy hub untouched and only the hub gets the pipe/env, SIGSTOPped hub killed and restarted, SIGSTOPped sensor killed via hub report, silent new hub killed after grace, scripted-hub protocol edge cases, bad -w/-g).
+
+### DECIDED
+SIGKILL, not SIGTERM, for hung processes. Watchdog only for the hub child; sensors are watched through the hub's reports, so sensor child names must match the hub's sensor names. Lines dropped rather than blocking the hub. Uptime guard so a stale "missing" never kills a freshly restarted sensor.
+
+### LEARNED
+Mutation-checked: hub never sends alive, SIGPIPE not ignored, supervisor ignores missing, no uptime guard, no grace, pipe given to every child; each fails a test. Not closing the pipe at reap is not observable: EOF on the pipe also closes it before any restart (redundant on purpose).
+
+### NEXT FIRST STEP
+5d: Pi deployment for Leen (systemd unit, install script, instructions), testing what can be tested on augusta.
+
+### OPEN
+Dropped watchdog lines (full pipe) untested (would take hours to fill). A sensor that hangs before ever sending is not flagged. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.
