@@ -1,0 +1,44 @@
+# roomtrace.service - runs the RoomTrace supervisor, which runs the hub and
+# both sensor processes. Installed by deploy/install.sh; see deploy/README.md.
+
+[Unit]
+Description=RoomTrace room monitor (supervisor, hub, sensors)
+Documentation=file:///opt/roomtrace/README.md
+After=local-fs.target
+# No network dependency: the product must work with the cable unplugged.
+# Never stop retrying: the device runs unattended.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=roomtrace
+Group=roomtrace
+SupplementaryGroups=i2c
+ExecStart=/opt/roomtrace/bin/supervisor /var/lib/roomtrace/supervisor.log \
+    "hub=/opt/roomtrace/bin/hub /tmp/roomtrace/hub.sock /var/lib/roomtrace/roomtrace.log" \
+    "bme280=/opt/roomtrace/bin/bme280" \
+    "veml7700=/opt/roomtrace/bin/veml7700"
+
+# The supervisor stops its own children (SIGTERM, then SIGKILL after 5 s), so
+# systemd sends SIGTERM to it alone, and SIGKILLs whatever is left only if
+# stopping takes longer than TimeoutStopSec.
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+# If the supervisor itself dies, start it again.
+Restart=always
+RestartSec=2
+
+# /var/lib/roomtrace (logs), owned by roomtrace.
+StateDirectory=roomtrace
+StateDirectoryMode=0750
+# The hub socket lives in a /tmp private to this service; every process of
+# the service shares it.
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

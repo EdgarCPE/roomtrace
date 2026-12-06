@@ -164,3 +164,24 @@ Mutation-checked: hub never sends alive, SIGPIPE not ignored, supervisor ignores
 
 ### OPEN
 Dropped watchdog lines (full pipe) untested (would take hours to fill). A sensor that hangs before ever sending is not flagged. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.
+
+
+## 2026-12-05 (Step 5d)
+
+### STATE
+Step 5d done: Pi deployment files for Leen, tested as far as augusta allows. make test, make asan CC=clang, make memcheck, and a full 32-bit build (make test CC="gcc -m32") all pass (test_log 1734 checks, test_hub 23/23, test_supervisor 16/16, test_deploy 6/6; memcheck does not run test_deploy).
+
+### DID
+deploy/roomtrace.service: supervisor as user roomtrace in group i2c, ExecStart with hub, bme280 and veml7700 children, KillMode=mixed (SIGTERM to the supervisor only), TimeoutStopSec=15 (over the 5 s grace), Restart=always, StartLimitIntervalSec=0, StateDirectory=roomtrace, PrivateTmp, ProtectSystem=strict, no network dependency. deploy/install.sh: installs to /opt/roomtrace/bin and /etc/systemd/system, creates the roomtrace user (and the i2c group if missing, with a warning), enables and restarts the service; --root DIR stages without root; warns if a sensor program is not built. deploy/README.md: setup (i2cdetect evidence), install, checking logs, stop/remove, soak fault injection, and what Leen's sensor programs must do. tests/test_deploy.sh (in make test): install staging and refusals, systemd-analyze verify, unit settings, and the unit's own ExecStart run with stand-in sensors and a clean SIGTERM stop.
+
+### DECIDED
+Installing must not need the Pi or its sensors: a missing i2c group is created, not an error, and a missing sensor program only warns. Dedicated roomtrace user rather than root or DynamicUser, so logs are readable by adding a user to the roomtrace group.
+
+### LEARNED
+systemd-analyze verify does report typos (checked with KillMode=mixd and TimeoutStopSecs), so its clean result means something. A full 32-bit build passes every test (32-bit off_t and time_t, as on 32-bit Pi OS). clang --target=aarch64 with augusta's x86 headers reports a false %zd/ssize_t mismatch (headers and target disagree on type sizes); real ARM checking needs the Pi or a cross toolchain. First 32-bit deploy run failed because my test built the stand-in path as $PWD/$FAKE; fixed by resolving it to an absolute path.
+
+### NEXT FIRST STEP
+On the Pi with Leen: make, sudo deploy/install.sh, check systemctl status and both logs, then a power-pull test and the 48-hour soak.
+
+### OPEN
+Untested here: systemctl and the real install (root), I2C access, ARM builds, power-pull, soak. The hub prints every reading to the journal (about 110,000 lines a day); decide whether to print only events. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.
