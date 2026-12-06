@@ -9,6 +9,7 @@ FAKE=$2
 WRAP=${HUB_WRAP:-}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/rt-test.XXXXXX") || exit 1
 SOCK=$TMP/hub.sock
+LOG=$TMP/roomtrace.log # the hub's default (/var/lib/roomtrace) needs the Pi setup
 OUT=$TMP/hub.out
 HUB_PID=
 HUB_STATUS=
@@ -37,7 +38,7 @@ bad() {
 # Start a hub on $SOCK; returns once it reports it is listening.
 start_hub() {
     rm -f "$OUT"
-    $WRAP "$HUB" "$SOCK" >"$OUT" 2>&1 &
+    $WRAP "$HUB" "$SOCK" "$LOG" >"$OUT" 2>&1 &
     HUB_PID=$!
     for _ in $(seq 1 "$LIMIT"); do
         grep -q 'hub: listening' "$OUT" 2>/dev/null && return 0
@@ -164,7 +165,7 @@ else
 fi
 
 # 7. Unusable socket path: hub exits 1 with an error message.
-$WRAP "$HUB" "$TMP/missing/deeper/hub.sock" >"$OUT" 2>&1
+$WRAP "$HUB" "$TMP/missing/deeper/hub.sock" "$LOG" >"$OUT" 2>&1
 BAD_STATUS=$?
 if [ "$BAD_STATUS" = 1 ] && grep -q 'cannot create directory' "$OUT"; then
     ok "bad socket path: exit 1 with error"
@@ -419,6 +420,99 @@ if start_hub; then
     fi
 else
     bad "hub did not start"
+fi
+
+# 15. Readings, status messages and hub events are logged in order with
+#     seq 0, 1, 2, ...; heartbeats are not logged.
+rm -f "$LOG" "$LOG.tail"
+if start_hub; then
+    for m in "$(reading 0 bme280 temperature "$TS" 21.5 C)" \
+             "$(reading 1 bme280 humidity "$TS" 40 %RH)" \
+             "$(heartbeat 2 bme280 "$TS")" \
+             "$(status 3 bme280 "$TS" read_error "i2c read failed")" \
+             "$(reading 6 bme280 pressure "$TS" 1010 hPa)"; do
+        "$FAKE" "$SOCK" 1 0 "$m" >/dev/null
+    done
+    wait_for 'hub: recv' 3
+    stop_hub
+    # Expected records: hub_start, reading, reading, status, messages_lost,
+    # reading, hub_stop.
+    seqs=$(awk '{printf "%s ", $3}' "$LOG")
+    if [ "$seqs" = "0 1 2 3 4 5 6 " ] &&
+       [ "$(grep -c '^RT1 [0-9a-f]\{8\} [0-9]* [0-9]* {"rx":"20' "$LOG")" = 7 ] &&
+       sed -n 1p "$LOG" | grep -q '"event":"hub_start","records":0}$' &&
+       sed -n 2p "$LOG" | grep -q '"msg":{"type":"reading","seq":0,' &&
+       sed -n 4p "$LOG" | grep -q '"state":"read_error","detail":"i2c read failed"' &&
+       sed -n 5p "$LOG" | grep -q '"event":"messages_lost","sensor":"bme280","lost":2,' &&
+       sed -n 6p "$LOG" | grep -q '"msg":{"type":"reading","seq":6,' &&
+       sed -n 7p "$LOG" | grep -q '"event":"hub_stop","received":5,"rejected":0,"heartbeats":1,"lost":2,"exit":0}$' &&
+       ! grep -q '"heartbeat"' "$LOG" &&
+       grep -q 'hub: log records=7 ' "$OUT" && [ "$HUB_STATUS" = 0 ]; then
+        ok "readings, status and events logged in order; heartbeats not logged"
+    else
+        bad "log contents (exit=$HUB_STATUS, seqs=$seqs)"
+        cat "$LOG"
+    fi
+else
+    bad "hub did not start"
+fi
+
+# 16. A clean restart keeps every record (all pass the CRC check) and
+#     continues the seq.
+if start_hub; then
+    stop_hub
+    if grep -qx "hub: log $LOG: 7 records" "$OUT" && ! grep -q 'log recovered' "$OUT" &&
+       [ "$(awk '{printf "%s ", $3}' "$LOG")" = "0 1 2 3 4 5 6 7 8 " ] &&
+       [ ! -e "$LOG.tail" ] && [ "$HUB_STATUS" = 0 ]; then
+        ok "clean restart keeps all records and continues seq"
+    else
+        bad "clean restart (exit=$HUB_STATUS)"
+    fi
+else
+    bad "hub did not start"
+fi
+
+# 17. After kill -9 and a partial record at the end (as a power cut mid-write
+#     can leave), the hub cuts the partial record, saves it to .tail, logs
+#     the recovery, and continues the seq.
+rm -f "$LOG" "$LOG.tail"
+GARBAGE='RT1 0badc0de 2 50 {"rx":"2026'
+if start_hub; then
+    "$FAKE" "$SOCK" 1 0 "$(reading 0 bme280 temperature "$TS" 21.5 C)" >/dev/null
+    wait_for 'hub: recv' 1
+    kill -9 "$HUB_PID"
+    wait "$HUB_PID" 2>/dev/null
+    HUB_PID=
+    printf '%s' "$GARBAGE" >>"$LOG"
+    if start_hub; then
+        stop_hub
+        if grep -qx "hub: log $LOG: 2 records" "$OUT" &&
+           grep -q "hub: log recovered: cut ${#GARBAGE} bytes after record 2" "$OUT" &&
+           [ "$(cat "$LOG.tail")" = "$GARBAGE" ] &&
+           [ "$(awk '{printf "%s ", $3}' "$LOG")" = "0 1 2 3 4 " ] &&
+           sed -n 3p "$LOG" | grep -q '"event":"hub_start","records":2}$' &&
+           sed -n 4p "$LOG" | grep -q "\"event\":\"log_recovered\",\"kept\":2,\"cut_bytes\":${#GARBAGE}}\$" &&
+           [ "$HUB_STATUS" = 0 ]; then
+            ok "partial record after kill -9 cut, saved to .tail, seq continues"
+        else
+            bad "recovery after kill -9 (exit=$HUB_STATUS)"
+            cat "$LOG"
+        fi
+    else
+        bad "hub did not restart after kill -9"
+    fi
+else
+    bad "hub did not start"
+fi
+
+# 18. Unusable log path: hub exits 1 before creating its socket.
+rm -f "$SOCK"
+$WRAP "$HUB" "$SOCK" "$TMP/no/such/dir/roomtrace.log" >"$OUT" 2>&1
+BAD_STATUS=$?
+if [ "$BAD_STATUS" = 1 ] && grep -q 'log: cannot open' "$OUT" && [ ! -e "$SOCK" ]; then
+    ok "bad log path: exit 1 with error, no socket"
+else
+    bad "bad log path (exit=$BAD_STATUS)"
 fi
 
 echo "passed=$pass failed=$fail"

@@ -80,3 +80,24 @@ Get Leen's confirmation of roomtrace_msg.h revision 2, then commit Step 3 and st
 
 ### OPEN
 Leen to confirm header revision 2 (seq rules, state names, optional detail, any-message-counts-as-alive) and review the Makefile change. No test for NUL rejection (fake_sensor takes argv). A sensor never heard from is not flagged; the supervisor must catch a sensor process that never starts. Hub-to-supervisor liveness path not built yet. docs/edgar/PROMPTLOG.md and REFLECTION.md not started. Push needs SSH fixed on this machine. Owner of analysis + interface still TBD.
+
+
+## 2026-12-05 (Step 4)
+
+### STATE
+Step 4 done (uncommitted at time of writing): the hub writes readings, status messages, and hub events to an append-only log with seq + CRC32 and recovers it at startup. make test, make asan CC=clang, and make memcheck all pass (test_log 1734 checks, test_hub 18/18).
+
+### DID
+Wrote src/rtlog.c and src/rtlog.h: our own table-driven CRC-32, records "RT1 <crc32> <seq> <len> <payload>\n" (CRC covers "<seq> <len> <payload>"), one write() per record with O_APPEND, cut back to the last complete record if a write fails part-way, fsync of the parent directory on open and after creating .tail. On open, every record is checked (format, length, CRC, seq order, no leading zeros); anything after the last good record is copied to <log>.tail, cut off, and fsynced. Hub: log path is the second argument (default /var/lib/roomtrace/roomtrace.log); logs hub_start, log_recovered, readings, status, messages_lost, sensor_restarted, sensor_missing, sensor_back, hub_stop as {"rx":"<time>",...}; heartbeats and rejects only counted; fsync at most every 1 s while dirty and on shutdown. Added tests/test_log.c (CRC check value, round trip, cut at every byte offset, bit flip at every byte, seq order, payload limit, open error) and hub tests 15-18. Makefile builds rtlog.c and test_log and runs it in test/asan/memcheck. test_hub.sh now passes a log path in the test directory (start_hub and test 7); no checks changed.
+
+### DECIDED
+Readable text records (cat-able) with a length field, so payload bytes never confuse the reader. CRC field first so it covers everything after it. The hub is the only log writer; the supervisor's hourly heartbeat will go through it. A failed fsync makes the hub exit 2 (Linux may drop unsynced pages after a failed fsync) and recovery runs on restart. A failed write is cut back and counted; if the cut fails, exit 2. Log opens before the socket so recovery finishes before new data is accepted; a bad log path exits 1 without creating the socket. The hub does not create /var/lib/roomtrace; Pi setup must. Edgar approved the Makefile change on edgar-hub-storage.
+
+### LEARNED
+Mutation-checked test_log with five broken copies of rtlog.c (no CRC check, no seq check, no cut, no .tail copy, no newline check); all five fail it. My first no-.tail mutant still called save_tail() (short-circuit only skipped the result), so it proved nothing until redone as "0 && save_tail(...)". -Werror rejects mutants that leave a parameter or function unused, so mutants must keep them referenced.
+
+### NEXT FIRST STEP
+Commit Step 4, then Step 5: supervisor (start hub and sensors, restart with backoff, hourly heartbeat with liveness, RSS, counts) and the hub-to-supervisor liveness path.
+
+### OPEN
+fsync durability not proven until a real power-pull on the Pi; fsync latency and rate still to measure for the evaluation. No log rotation (about 20-25 MB/day; 2 GB off_t limit on 32-bit Pi OS). Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes. No NUL-rejection test. Push needs SSH fixed on this machine. Owner of analysis + interface still TBD.

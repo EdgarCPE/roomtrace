@@ -6,15 +6,26 @@
  * readings and status messages; count heartbeats without printing them.
  * Track each sensor's seq (report lost messages and restarts) and when it was
  * last heard from (report it missing after RT_HEARTBEAT_TIMEOUT_MS, and back
- * when it returns). Shut down cleanly on SIGTERM/SIGINT. Logging comes later.
+ * when it returns). Shut down cleanly on SIGTERM/SIGINT.
  *
- * Usage: hub [socket_path]   (default RT_SOCK_PATH)
- * Exit codes: 0 clean shutdown, 1 startup failure, 2 runtime failure.
+ * Step 4: append readings, status messages and hub events (start, stop, log
+ * recovery, sensor missing/back, lost messages, sensor restarts) to the
+ * append-only log (rtlog.c), recovering it at startup. Heartbeats and rejects
+ * are only counted. The log is fsynced at most every RT_LOG_SYNC_INTERVAL_MS
+ * while it has unsynced records, and on shutdown. Each record's payload is
+ * {"rx":"<hub receive time>", ...}.
+ *
+ * Usage: hub [socket_path [log_path]]
+ *        (defaults RT_SOCK_PATH and RT_LOG_DEFAULT_PATH)
+ * Exit codes: 0 clean shutdown, 1 startup failure, 2 runtime failure
+ * (including a failed log fsync: after one, Linux may have dropped the
+ * unsynced data, so the hub stops and recovers the log on restart).
  */
 
 #include <errno.h>
 #include <math.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +39,9 @@
 
 #include "cJSON.h"
 #include "roomtrace_msg.h"
+#include "rtlog.h"
+
+#define RT_LOG_DEFAULT_PATH "/var/lib/roomtrace/roomtrace.log"
 
 static volatile sig_atomic_t stop_requested;
 
@@ -283,6 +297,67 @@ static long long elapsed_ms(const struct timespec *a, const struct timespec *b)
     return (long long)(b->tv_sec - a->tv_sec) * 1000 + (b->tv_nsec - a->tv_nsec) / 1000000;
 }
 
+/* The hub's log. log_broken is set once it must not be used again. */
+static struct rt_log hub_log;
+static int log_broken;
+
+/* Writes "YYYY-MM-DDTHH:MM:SS.mmmZ" (RT_TS_LEN chars + NUL) into out. */
+static int make_timestamp(char out[RT_TS_LEN + 1])
+{
+    struct timespec now;
+    struct tm tm;
+    int n;
+
+    if (clock_gettime(CLOCK_REALTIME, &now) == -1)
+        return -1;
+    if (gmtime_r(&now.tv_sec, &tm) == NULL)
+        return -1;
+    if (strftime(out, RT_TS_LEN + 1, "%Y-%m-%dT%H:%M:%S", &tm) != 19)
+        return -1;
+    n = snprintf(out + 19, RT_TS_LEN + 1 - 19, ".%03ldZ", now.tv_nsec / 1000000L);
+    return n == 5 ? 0 : -1;
+}
+
+/*
+ * Append the record {"rx":"<now>",<fields>}, fields formatted like printf.
+ * A record that cannot be written is counted and reported, and the hub keeps
+ * going; if the log could be left damaged, log_broken is set.
+ */
+__attribute__((format(printf, 1, 2)))
+static void log_record(const char *fmt, ...)
+{
+    char payload[RT_LOG_PAYLOAD_MAX + 1];
+    char ts[RT_TS_LEN + 1];
+    va_list ap;
+    int h, n;
+
+    if (log_broken)
+        return;
+    if (make_timestamp(ts) == -1) {
+        fprintf(stderr, "hub: cannot make a timestamp for the log\n");
+        log_broken = 1;
+        return;
+    }
+    h = snprintf(payload, sizeof payload, "{\"rx\":\"%s\",", ts);
+    if (h < 0 || (size_t)h >= sizeof payload) {
+        fprintf(stderr, "hub: cannot format a log record\n");
+        hub_log.write_errors++;
+        return;
+    }
+    va_start(ap, fmt);
+    n = vsnprintf(payload + h, sizeof payload - (size_t)h, fmt, ap);
+    va_end(ap);
+    /* Room for the closing brace, within RT_LOG_PAYLOAD_MAX. */
+    if (n < 0 || (size_t)h + (size_t)n + 1 >= sizeof payload) {
+        fprintf(stderr, "hub: log record too long\n");
+        hub_log.write_errors++;
+        return;
+    }
+    payload[h + n] = '}';
+    if (rt_log_append(&hub_log, payload, (size_t)h + (size_t)n + 1) == -2)
+        log_broken = 1;
+}
+
 /* Track seq and last-heard time for a valid message; returns messages lost. */
 static unsigned long long track(const struct message *msg, const struct timespec *now)
 {
@@ -293,12 +368,21 @@ static unsigned long long track(const struct message *msg, const struct timespec
         lost = msg->seq - s->next_seq;
         printf("hub: %s lost %llu message(s): seq %llu, expected %llu\n", s->name, lost,
                msg->seq, s->next_seq);
+        log_record("\"event\":\"messages_lost\",\"sensor\":\"%s\",\"lost\":%llu,"
+                   "\"seq\":%llu,\"expected\":%llu", s->name, lost, msg->seq, s->next_seq);
     } else if (s->seen && msg->seq < s->next_seq) {
         printf("hub: %s seq reset to %llu (expected %llu): sensor restarted?\n", s->name,
                msg->seq, s->next_seq);
+        log_record("\"event\":\"sensor_restarted\",\"sensor\":\"%s\",\"seq\":%llu,"
+                   "\"expected\":%llu", s->name, msg->seq, s->next_seq);
     }
-    if (s->missing)
-        printf("hub: %s back after %lld ms\n", s->name, elapsed_ms(&s->last, now));
+    if (s->missing) {
+        long long gap = elapsed_ms(&s->last, now);
+
+        printf("hub: %s back after %lld ms\n", s->name, gap);
+        log_record("\"event\":\"sensor_back\",\"sensor\":\"%s\",\"after_ms\":%lld",
+                   s->name, gap);
+    }
     s->seen = 1;
     s->missing = 0;
     s->next_seq = msg->seq + 1;
@@ -319,6 +403,8 @@ static void check_liveness(const struct timespec *now)
         if (quiet >= RT_HEARTBEAT_TIMEOUT_MS) {
             s->missing = 1;
             printf("hub: %s missing: nothing heard for %lld ms\n", s->name, quiet);
+            log_record("\"event\":\"sensor_missing\",\"sensor\":\"%s\",\"quiet_ms\":%lld",
+                       s->name, quiet);
         }
     }
 }
@@ -412,18 +498,23 @@ fail:
 int main(int argc, char *argv[])
 {
     const char *path = RT_SOCK_PATH;
+    const char *log_path = RT_LOG_DEFAULT_PATH;
+    struct rt_log_recovery rec;
+    struct timespec last_sync;
     char buf[RT_MSG_MAX + 1];
     cJSON_Hooks hooks = { .malloc_fn = checked_malloc, .free_fn = free };
     unsigned long received = 0, rejected = 0, heartbeats = 0;
     unsigned long long lost = 0;
     int fd, status = 0;
 
-    if (argc > 2) {
-        fprintf(stderr, "usage: %s [socket_path]\n", argv[0]);
+    if (argc > 3) {
+        fprintf(stderr, "usage: %s [socket_path [log_path]]\n", argv[0]);
         return 1;
     }
-    if (argc == 2)
+    if (argc >= 2)
         path = argv[1];
+    if (argc == 3)
+        log_path = argv[2];
     if (setvbuf(stdout, NULL, _IOLBF, 0) != 0) {
         fprintf(stderr, "hub: cannot set line buffering\n");
         return 1;
@@ -433,9 +524,30 @@ int main(int argc, char *argv[])
         return 1;
     }
     cJSON_InitHooks(&hooks);
-    fd = open_socket(path);
-    if (fd == -1)
+
+    /* Recover the log before accepting anything new. */
+    if (rt_log_open(&hub_log, log_path, &rec) == -1)
         return 1;
+    printf("hub: log %s: %llu records\n", log_path, rec.records);
+    if (rec.cut_bytes > 0)
+        printf("hub: log recovered: cut %lld bytes after record %llu, saved to %s.tail\n",
+               (long long)rec.cut_bytes, rec.records, log_path);
+    if (clock_gettime(CLOCK_MONOTONIC, &last_sync) == -1) {
+        fprintf(stderr, "hub: clock_gettime: %s\n", strerror(errno));
+        if (rt_log_close(&hub_log) == -1)
+            fprintf(stderr, "hub: cannot close the log\n");
+        return 1;
+    }
+    fd = open_socket(path);
+    if (fd == -1) {
+        if (rt_log_close(&hub_log) == -1)
+            fprintf(stderr, "hub: cannot close the log\n");
+        return 1;
+    }
+    log_record("\"event\":\"hub_start\",\"records\":%llu", rec.records);
+    if (rec.cut_bytes > 0)
+        log_record("\"event\":\"log_recovered\",\"kept\":%llu,\"cut_bytes\":%lld",
+                   rec.records, (long long)rec.cut_bytes);
     printf("hub: listening on %s\n", path);
 
     while (!stop_requested) {
@@ -451,6 +563,18 @@ int main(int argc, char *argv[])
             break;
         }
         check_liveness(&now);
+        if (log_broken) {
+            fprintf(stderr, "hub: the log cannot be used safely; stopping\n");
+            status = 2;
+            break;
+        }
+        if (hub_log.dirty && elapsed_ms(&last_sync, &now) >= RT_LOG_SYNC_INTERVAL_MS) {
+            if (rt_log_sync(&hub_log) == -1) {
+                status = 2;
+                break;
+            }
+            last_sync = now;
+        }
 
         /* MSG_TRUNC: n is the datagram's real length, even if it didn't fit. */
         n = recv(fd, buf, RT_MSG_MAX, MSG_TRUNC);
@@ -485,6 +609,8 @@ int main(int argc, char *argv[])
             break;
         }
         lost += track(&msg, &now);
+        if (msg.type != MSG_HEARTBEAT)
+            log_record("\"msg\":%s", buf);
         if (msg.type == MSG_READING) {
             printf("hub: recv %zd bytes: %s\n", n, buf);
         } else if (msg.type == MSG_STATUS) {
@@ -505,6 +631,15 @@ int main(int argc, char *argv[])
     }
     printf("hub: shutdown received=%lu rejected=%lu heartbeats=%lu lost=%llu\n",
            received, rejected, heartbeats, lost);
+    log_record("\"event\":\"hub_stop\",\"received\":%lu,\"rejected\":%lu,"
+               "\"heartbeats\":%lu,\"lost\":%llu,\"exit\":%d",
+               received, rejected, heartbeats, lost, status);
+    if (log_broken)
+        status = 2;
+    if (rt_log_close(&hub_log) == -1)
+        status = 2;
+    printf("hub: log records=%llu syncs=%llu write_errors=%llu\n", hub_log.appended,
+           hub_log.syncs, hub_log.write_errors);
     if (fflush(stdout) == EOF)
         status = 2;
     return status;

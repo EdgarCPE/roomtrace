@@ -3,20 +3,26 @@ CFLAGS := -std=c17 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -g -O1 -Iincl
 
 HUB_BIN  := build/hub
 FAKE_BIN := build/fake_sensor
+LOG_TEST := build/test_log
 HDRS     := include/roomtrace_msg.h
 CJSON    := third_party/cjson
 
-all: $(HUB_BIN) $(FAKE_BIN)
+all: $(HUB_BIN) $(FAKE_BIN) $(LOG_TEST)
 
-$(HUB_BIN): src/hub.c $(CJSON)/cJSON.c $(CJSON)/cJSON.h $(HDRS)
+$(HUB_BIN): src/hub.c src/rtlog.c src/rtlog.h $(CJSON)/cJSON.c $(CJSON)/cJSON.h $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -I$(CJSON) src/hub.c $(CJSON)/cJSON.c -o $@ -lm
+	$(CC) $(CFLAGS) -I$(CJSON) src/hub.c src/rtlog.c $(CJSON)/cJSON.c -o $@ -lm
+
+$(LOG_TEST): tests/test_log.c src/rtlog.c src/rtlog.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tests/test_log.c src/rtlog.c -o $@
 
 $(FAKE_BIN): tests/fake_sensor.c $(HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) tests/fake_sensor.c -o $@
 
 test: all
+	$(LOG_TEST)
 	bash tests/test_hub.sh $(HUB_BIN) $(FAKE_BIN)
 
 # Sanitizer findings exit 97/98 so they can never look like a passing exit 0 or 1.
@@ -27,6 +33,7 @@ asan: clean test
 
 # Rebuilds first so valgrind never runs an ASan build.
 memcheck: clean all
+	valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=99 $(LOG_TEST)
 	HUB_WRAP="valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=99" \
 	  bash tests/test_hub.sh $(HUB_BIN) $(FAKE_BIN)
 
