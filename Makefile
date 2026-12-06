@@ -4,14 +4,19 @@ CFLAGS := -std=c17 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -g -O1 -Iincl
 HUB_BIN  := build/hub
 FAKE_BIN := build/fake_sensor
 LOG_TEST := build/test_log
+SUP_BIN  := build/supervisor
 HDRS     := include/roomtrace_msg.h
 CJSON    := third_party/cjson
 
-all: $(HUB_BIN) $(FAKE_BIN) $(LOG_TEST)
+all: $(HUB_BIN) $(FAKE_BIN) $(LOG_TEST) $(SUP_BIN)
 
 $(HUB_BIN): src/hub.c src/rtlog.c src/rtlog.h $(CJSON)/cJSON.c $(CJSON)/cJSON.h $(HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I$(CJSON) src/hub.c src/rtlog.c $(CJSON)/cJSON.c -o $@ -lm
+
+$(SUP_BIN): src/supervisor.c src/rtlog.c src/rtlog.h $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) src/supervisor.c src/rtlog.c -o $@
 
 $(LOG_TEST): tests/test_log.c src/rtlog.c src/rtlog.h
 	@mkdir -p build
@@ -24,6 +29,7 @@ $(FAKE_BIN): tests/fake_sensor.c $(HDRS)
 test: all
 	$(LOG_TEST)
 	bash tests/test_hub.sh $(HUB_BIN) $(FAKE_BIN)
+	bash tests/test_supervisor.sh $(SUP_BIN) $(HUB_BIN) $(FAKE_BIN)
 
 # Sanitizer findings exit 97/98 so they can never look like a passing exit 0 or 1.
 asan: CFLAGS += -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
@@ -36,6 +42,8 @@ memcheck: clean all
 	valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=99 $(LOG_TEST)
 	HUB_WRAP="valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=99" \
 	  bash tests/test_hub.sh $(HUB_BIN) $(FAKE_BIN)
+	SUP_WRAP="valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=99" \
+	  bash tests/test_supervisor.sh $(SUP_BIN) $(HUB_BIN) $(FAKE_BIN)
 
 clean:
 	rm -rf build

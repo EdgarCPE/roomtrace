@@ -101,3 +101,24 @@ Commit Step 4, then Step 5: supervisor (start hub and sensors, restart with back
 
 ### OPEN
 fsync durability not proven until a real power-pull on the Pi; fsync latency and rate still to measure for the evaluation. No log rotation (about 20-25 MB/day; 2 GB off_t limit on 32-bit Pi OS). Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes. No NUL-rejection test. Push needs SSH fixed on this machine. Owner of analysis + interface still TBD.
+
+
+## 2026-12-05 (Step 5a)
+
+### STATE
+Step 5a done: src/supervisor.c starts, monitors, restarts, and stops its children, with its own append-only log. make test, make asan CC=clang, and make memcheck all pass (test_log 1734 checks, test_hub 18/18, test_supervisor 8/8).
+
+### DID
+Supervisor: "supervisor <log_path> name=command ..." (command split on spaces, no quoting, execvp). Restart backoff 1 s doubling to 60 s, reset after 60 s of uptime. Shutdown: SIGTERM all, SIGKILL after 5 s, reap all, exit 0. PR_SET_PDEATHSIG(SIGTERM) in each child (checked with getppid) so children stop if the supervisor dies. SIGCHLD/SIGTERM/SIGINT blocked except inside pselect(), so no exit or stop request is missed; the child restores the original mask before exec. Events (supervisor_start, child_start, child_exit with exit code or signal and uptime, restart_scheduled, stopping, child_kill, supervisor_stop) go to the supervisor's own rtlog file, fsynced per record; a log failure stops logging but not supervising (exit 2 at the end). Added tests/test_supervisor.sh (8 tests) and Makefile targets (build/supervisor; run in test, asan, memcheck with SUP_WRAP=valgrind).
+
+### DECIDED
+Supervisor writes its own log (one writer per file) so it can record the hub dying. A quiet sensor will be restarted (5c), since sensors heartbeat while reads fail. Exec failure is just a crash (exit 127) and gets the same backoff. Edgar approved the Makefile change on edgar-hub-storage.
+
+### LEARNED
+Mutation-checked with five broken supervisors (no PDEATHSIG, no backoff growth, no SIGKILL escalation, no restart, mask not restored in child); each fails at least one test. Without restoring the mask, children inherit blocked SIGTERM and only die by SIGKILL after the grace period. The 60 s backoff reset is too slow for the suite; checked by hand with a 2 s copy (delays stayed 1000 ms; the real build doubled, as it should for 3 s runs).
+
+### NEXT FIRST STEP
+5b: hourly health records (supervisor: child liveness, uptime, restarts, RSS from /proc; hub: cumulative counts), interval configurable for tests.
+
+### OPEN
+5c hang detection (hub pipe heartbeat, restart quiet sensors), 5d systemd unit. Children share the supervisor's stdout. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes. Push needs SSH fixed on this machine.
