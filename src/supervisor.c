@@ -762,7 +762,7 @@ int main(int argc, char *argv[])
         fprintf(stderr, "supervisor: cannot set line buffering\n");
         return 1;
     }
-    if (rt_log_open(&sup_log, argv[1], &rec) == -1)
+    if (rt_log_open(&sup_log, argv[1], RT_LOG_MAX_BYTES_DEFAULT, RT_LOG_KEEP_DEFAULT, &rec) == -1)
         return 1;
     self_pid = getpid();
     if (install_handlers(&run_mask) == -1) {

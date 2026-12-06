@@ -28,8 +28,12 @@
  * stall the hub (lines are dropped), and SIGPIPE is ignored, so a closed pipe
  * only turns the watchdog lines off.
  *
- * Usage: hub [socket_path [log_path [heartbeat_seconds]]]
- *        (defaults RT_SOCK_PATH, RT_LOG_DEFAULT_PATH, 3600)
+ * Log rotation (retention): the log is rotated before it passes log_max_kb,
+ * keeping log_keep old files (see rtlog.c); each rotation is printed, and
+ * counted in the heartbeat.
+ *
+ * Usage: hub [socket_path [log_path [heartbeat_seconds [log_max_kb [log_keep]]]]]
+ *        (defaults RT_SOCK_PATH, RT_LOG_DEFAULT_PATH, 3600, 16384, 30)
  * Exit codes: 0 clean shutdown, 1 startup failure, 2 runtime failure
  * (including a failed log fsync: after one, Linux may have dropped the
  * unsynced data, so the hub stops and recovers the log on restart).
@@ -430,8 +434,15 @@ static void log_record(const char *fmt, ...)
         return;
     }
     payload[h + n] = '}';
-    if (rt_log_append(&hub_log, payload, (size_t)h + (size_t)n + 1) == -2)
-        log_broken = 1;
+    {
+        unsigned long long before = hub_log.rotations;
+
+        if (rt_log_append(&hub_log, payload, (size_t)h + (size_t)n + 1) == -2)
+            log_broken = 1;
+        if (hub_log.rotations != before)
+            printf("hub: log rotated: started a new %s (rotation %llu)\n", hub_log.path,
+                   hub_log.rotations);
+    }
 }
 
 /* Track seq and last-heard time for a valid message; returns messages lost. */
@@ -532,9 +543,11 @@ static void log_heartbeat(const struct counts *k, const struct timespec *started
     printf("hub: heartbeat: received=%lu rss %s kB\n", k->received, rss);
     log_record("\"event\":\"hub_heartbeat\",\"uptime_s\":%lld,\"rss_kb\":%s,"
                "\"received\":%lu,\"rejected\":%lu,\"heartbeats\":%lu,\"lost\":%llu,"
-               "\"records\":%llu,\"syncs\":%llu,\"write_errors\":%llu,\"sensors\":[%s]",
+               "\"records\":%llu,\"syncs\":%llu,\"write_errors\":%llu,\"rotations\":%llu,"
+               "\"rotate_errors\":%llu,\"sensors\":[%s]",
                elapsed_ms(started, now) / 1000, rss, k->received, k->rejected, k->heartbeats,
-               k->lost, hub_log.appended, hub_log.syncs, hub_log.write_errors, list);
+               k->lost, hub_log.appended, hub_log.syncs, hub_log.write_errors,
+               hub_log.rotations, hub_log.rotate_errors, list);
 }
 
 static void on_signal(int sig)
@@ -639,15 +652,19 @@ int main(int argc, char *argv[])
     struct counts k = { 0 };
     int fd, status = 0;
 
-    if (argc > 4) {
-        fprintf(stderr, "usage: %s [socket_path [log_path [heartbeat_seconds]]]\n", argv[0]);
+    long long log_max = RT_LOG_MAX_BYTES_DEFAULT;
+    int log_keep = RT_LOG_KEEP_DEFAULT;
+
+    if (argc > 6) {
+        fprintf(stderr, "usage: %s [socket_path [log_path [heartbeat_seconds [log_max_kb "
+                "[log_keep]]]]]\n", argv[0]);
         return 1;
     }
     if (argc >= 2)
         path = argv[1];
     if (argc >= 3)
         log_path = argv[2];
-    if (argc == 4) {
+    if (argc >= 4) {
         char *end;
         long v;
 
@@ -658,6 +675,32 @@ int main(int argc, char *argv[])
             return 1;
         }
         interval_ms = v * 1000LL;
+    }
+    if (argc >= 5) {
+        char *end;
+        long v;
+
+        errno = 0;
+        v = strtol(argv[4], &end, 10);
+        if (errno != 0 || end == argv[4] || *end != '\0' || v < RT_LOG_MAX_BYTES_MIN / 1024 ||
+            v > 1048576) {
+            fprintf(stderr, "hub: log_max_kb must be %d to 1048576\n",
+                    RT_LOG_MAX_BYTES_MIN / 1024);
+            return 1;
+        }
+        log_max = v * 1024LL;
+    }
+    if (argc == 6) {
+        char *end;
+        long v;
+
+        errno = 0;
+        v = strtol(argv[5], &end, 10);
+        if (errno != 0 || end == argv[5] || *end != '\0' || v < 1 || v > RT_LOG_KEEP_MAX) {
+            fprintf(stderr, "hub: log_keep must be 1 to %d\n", RT_LOG_KEEP_MAX);
+            return 1;
+        }
+        log_keep = (int)v;
     }
     if (setvbuf(stdout, NULL, _IOLBF, 0) != 0) {
         fprintf(stderr, "hub: cannot set line buffering\n");
@@ -672,7 +715,7 @@ int main(int argc, char *argv[])
         return 1;
 
     /* Recover the log before accepting anything new. */
-    if (rt_log_open(&hub_log, log_path, &rec) == -1)
+    if (rt_log_open(&hub_log, log_path, (off_t)log_max, log_keep, &rec) == -1)
         return 1;
     printf("hub: log %s: %llu records\n", log_path, rec.records);
     if (rec.cut_bytes > 0)

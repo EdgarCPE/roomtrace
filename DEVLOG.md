@@ -206,3 +206,24 @@ Item 2: log retention (size-based rotation) so the SD card cannot fill.
 
 ### OPEN
 Untested here: systemctl and the real install, I2C, ARM builds, power-pull, soak. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes. 5c, 5d, and this commit not pushed yet.
+
+
+## 2026-12-05 (Log rotation)
+
+### STATE
+The hub log rotates, so it cannot fill the Pi's storage. make test, make asan CC=clang, make memcheck, and make test CC="gcc -m32" all pass (test_log 10492 checks, test_hub 28/28, test_supervisor 16/16, test_deploy 6/6; memcheck does not run test_deploy).
+
+### DID
+src/rtlog.c, rtlog.h: rt_log_open takes max_bytes and keep (0 = no rotation). Before a record would take the file past max_bytes: fsync it, delete <path>.<keep>, shift <path>.k to .k+1, rename <path> to <path>.1, create a new <path>, fsync the directory. seq continues across files; if <path> is empty or missing on open (a crash mid-rotation), seq continues from the last record of <path>.1. Counters rotations and rotate_errors. src/hub.c: optional args log_max_kb and log_keep (defaults 16384 and 30, about 500 MB, about three weeks); each rotation printed and counted in hub_heartbeat. src/supervisor.c: its log uses the same defaults. Tests: test_log.c gains no loss with a generous keep (all 350 records, seq unbroken, payload i in record i), retention with keep 3, a crash at each of the 5 steps of a rotation (state rebuilt by hand, then reopen and two more rotations), a blocked rotation (the record still goes to the current file), and bad settings refused. test_hub.sh 25-27: 300 readings across 15 files of 4 KB all kept in order and a kill -9 and restart continuing seq (500 readings), keep 2 retention, bad args exit 1. deploy/README.md: rotation and how to read the files oldest first.
+
+### DECIDED
+Size-based rotation with a file count, not time-based: bounds disk directly. Only the active file is checked on open, so startup time stays bounded (it matters for the watchdog's startup grace). A rotation that fails before the active file is renamed is not fatal (count it, keep writing); one that fails after is fatal (exit 2, the supervisor restarts the hub). Records are removed only by deleting the oldest file.
+
+### LEARNED
+Deleting the oldest file first makes "shift one more file" an equivalent mutant: the rename then finds nothing. Used a mutant that both deletes and shifts one higher; the keep 3 test catches it. A non-blocking sender fills the hub's socket queue while the hub fsyncs a rotation, and drops a datagram: the hub test paces the sender (5 ms) and requires failed=0, so it tests the log only. Mutation-checked: seq not continued from .1, rotating after the limit, failed rotation made fatal, out-of-order seq accepted, size not reset, extra file kept, hub ignoring log_max_kb: all caught. A manual run (4 KB, keep 3, 200 readings, kill -9, restart) kept readings 140-199 with log seq unbroken. That manual run left a hub running (a background & took the whole && chain, so the kill hit the wrong pid); found later when make clean hit an NFS .nfs file, and stopped.
+
+### NEXT FIRST STEP
+Item 3: report a sensor never heard from since the hub started.
+
+### OPEN
+Not testable here: whether the fsync before renaming protects data in a real power cut (power-pull on the Pi), and a rotation failing after the rename (exit 2 path). Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.

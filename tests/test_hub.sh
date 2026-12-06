@@ -56,11 +56,12 @@ wait_readings() {
     return 1
 }
 
-# Start a hub on $SOCK; returns once it reports it is listening.
+# Start a hub on $SOCK, logging to $LOG, with any extra arguments given;
+# returns once it reports it is listening.
 start_hub() {
     rm -f "$OUT"
     set_log_base
-    $WRAP "$HUB" "$SOCK" "$LOG" >"$OUT" 2>&1 &
+    $WRAP "$HUB" "$SOCK" "$LOG" "$@" >"$OUT" 2>&1 &
     HUB_PID=$!
     for _ in $(seq 1 "$LIMIT"); do
         grep -q 'hub: listening' "$OUT" 2>/dev/null && return 0
@@ -692,6 +693,122 @@ if start_hub; then
 else
     bad "hub did not start"
 fi
+
+# Rotation tests use their own log directory and a 4 KB limit.
+MAIN_LOG=$LOG
+mkdir -p "$TMP/rot"
+LOG=$TMP/rot/roomtrace.log
+ROT_MAX=4096
+
+# Every log file, oldest first: <log>.N ... <log>.1, then <log>.
+all_logs() {
+    local k
+    for k in $(seq 99 -1 1); do
+        [ -e "$LOG.$k" ] && cat "$LOG.$k"
+    done
+    cat "$LOG"
+}
+
+# "" if the records in all_logs have consecutive log seqs and every file is
+# within ROT_MAX bytes; otherwise what is wrong.
+rot_problems() {
+    local f
+    for f in "$LOG" "$LOG".[0-9]*; do
+        [ -e "$f" ] && [ "$(stat -c %s "$f")" -gt "$ROT_MAX" ] && echo "big:$f"
+    done
+    all_logs | awk '$1 != "RT1" { print "bad-line:" NR; next }
+                    NR > 1 && $3 != prev + 1 { print "seq:" prev "->" $3 }
+                    { prev = $3 }'
+}
+
+# The sensor seqs of all readings, in log order, on one line.
+reading_seqs() {
+    all_logs | sed -n 's/.*"msg":{"type":"reading","seq":\([0-9]*\),.*/\1/p' | tr '\n' ' '
+}
+
+# 25. Rotation loses no reading: with room to keep every file, all 300
+#     readings are in the files in order, log seqs run unbroken across
+#     files, no file passes the limit, each rotation is printed and counted
+#     in the hub_heartbeat. A kill -9 right after rotations and a restart
+#     continue the log seq.
+# The sender is paced (5 ms) so the socket queue never fills while the hub
+# fsyncs a rotation: a sender that fills it drops datagrams (it never
+# blocks), which is the sensor side, not the log, losing them.
+if start_hub 1 4 50; then
+    sent=$("$FAKE" "$SOCK" 300 5)
+    wait_readings 300
+    wait_for 'hub: heartbeat' 1
+    stop_hub
+    files=$(ls "$LOG".[0-9]* 2>/dev/null | wc -l)
+    rotated=$(grep -c '^hub: log rotated: started a new' "$OUT")
+    want=$(seq 0 299 | tr '\n' ' ')
+    hb_rot=$(grep '"event":"hub_heartbeat"' "$LOG" | tail -n 1 | grep -o '"rotations":[0-9]*' | grep -o '[0-9]*$')
+    if [ "$HUB_STATUS" = 0 ] && [ "$sent" = "fake_sensor: sent=300 failed=0" ] &&
+       [ "$files" -ge 5 ] && [ "$rotated" = "$files" ] &&
+       [ "$(reading_seqs)" = "$want" ] && [ -z "$(rot_problems)" ] &&
+       [ -n "$hb_rot" ] && [ "$hb_rot" -ge 1 ] && [ "$hb_rot" -le "$rotated" ] &&
+       grep -q '"rotate_errors":0' "$LOG"; then
+        ok "rotation keeps all 300 readings in order across $files files"
+    else
+        bad "rotation lost or misordered readings (exit=$HUB_STATUS $sent files=$files rotated=$rotated hb_rotations=$hb_rot problems: $(rot_problems | head -5))"
+    fi
+    # Crash and restart: seq continues across the restart and the files.
+    last=$(all_logs | tail -n 1 | awk '{ print $3 }')
+    if start_hub 1 4 50; then
+        sent2=$("$FAKE" "$SOCK" 200 5)
+        wait_readings 200
+        kill -9 "$HUB_PID"; wait "$HUB_PID" 2>/dev/null; HUB_PID=
+        start_hub 1 4 50 && stop_hub
+        if [ -z "$(rot_problems)" ] && [ "$HUB_STATUS" = 0 ] &&
+           [ "$sent2" = "fake_sensor: sent=200 failed=0" ] &&
+           [ "$(all_logs | awk '{ print $3 }' | head -n 1)" = 0 ] &&
+           [ "$(all_logs | grep -c '"msg":{"type":"reading"')" = 500 ] &&
+           [ "$(all_logs | tail -n 1 | awk '{ print $3 }')" -gt "$last" ]; then
+            ok "kill -9 after rotations: restart continues the log seq, 500 readings kept"
+        else
+            bad "restart after rotations (exit=$HUB_STATUS problems: $(rot_problems | head -5))"
+        fi
+    else
+        bad "hub did not restart"
+    fi
+else
+    bad "hub did not start with rotation arguments"
+fi
+
+# 26. Retention: with keep 2, only <log>, <log>.1 and <log>.2 remain; the
+#     newest reading is kept, the oldest are gone, and what is kept is
+#     unbroken.
+rm -f "$LOG" "$LOG".*
+if start_hub 3600 4 2; then
+    "$FAKE" "$SOCK" 300 5 >/dev/null
+    wait_readings 300
+    stop_hub
+    seqs=$(reading_seqs)
+    if [ "$HUB_STATUS" = 0 ] && [ -e "$LOG.1" ] && [ -e "$LOG.2" ] && [ ! -e "$LOG.3" ] &&
+       [ "${seqs##* 299 }" = "" ] && [ "${seqs%% *}" -gt 0 ] && [ -z "$(rot_problems)" ] &&
+       [ "$(all_logs | wc -c)" -le $((3 * ROT_MAX)) ]; then
+        ok "keep 2: three files at most, newest readings kept (oldest kept: ${seqs%% *})"
+    else
+        bad "retention (exit=$HUB_STATUS files: $(ls "$TMP/rot" | tr '\n' ' ') problems: $(rot_problems | head -5))"
+    fi
+else
+    bad "hub did not start"
+fi
+
+# 27. Bad log_max_kb or log_keep: exit 1 before creating the socket.
+bad_rot=0
+for a in "0 30" "3 30" "abc 30" "1048577 30" "16 0" "16 -1" "16 1001" "16 x"; do
+    rm -f "$SOCK"
+    # shellcheck disable=SC2086
+    $WRAP "$HUB" "$SOCK" "$LOG" 3600 $a >"$OUT" 2>&1
+    [ $? = 1 ] && [ ! -e "$SOCK" ] && grep -qE 'log_max_kb must be|log_keep must be' "$OUT" || bad_rot=1
+done
+if [ "$bad_rot" = 0 ]; then
+    ok "bad log_max_kb or log_keep: exit 1"
+else
+    bad "bad rotation argument accepted ($a)"
+fi
+LOG=$MAIN_LOG
 
 echo "passed=$pass failed=$fail"
 [ "$fail" = 0 ]

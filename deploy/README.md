@@ -116,5 +116,12 @@ The supervisor and hub expect these of `bme280` and `veml7700`:
 - **Socket**: `/tmp` is private to the service, so a sensor started by hand
   outside the service cannot reach the service's hub (and vice versa). Stop
   the service before testing a sensor by hand against a hand-started hub.
-- **Disk**: about 20-25 MB of log per day at the planned rates; there is no
-  rotation yet.
+- **Disk**: about 20-25 MB of hub log per day at the planned rates. The
+  hub rotates its log: before `roomtrace.log` passes 16 MiB it becomes
+  `roomtrace.log.1` (older files shift to `.2`, `.3`, ...), and only the 30
+  newest old files are kept, so the hub log never takes more than about
+  500 MB (about three weeks of readings). Records keep one unbroken `seq`
+  across the files; read them oldest first:
+  `cat $(ls -v roomtrace.log.* | tac) roomtrace.log`. Each rotation is
+  printed to the journal and counted in `hub_heartbeat`. The supervisor log
+  uses the same limits but grows far more slowly.
