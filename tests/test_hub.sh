@@ -172,5 +172,254 @@ else
     bad "bad socket path (exit=$BAD_STATUS)"
 fi
 
+# Message builders (field order as in roomtrace_msg.h):
+#   reading SEQ SENSOR MEASUREMENT TIMESTAMP VALUE UNIT
+#   heartbeat SEQ SENSOR TIMESTAMP
+#   status SEQ SENSOR TIMESTAMP STATE [DETAIL]
+reading() {
+    printf '{"type":"reading","seq":%s,"sensor":"%s","timestamp":"%s","measurement":"%s","value":%s,"unit":"%s"}' \
+        "$1" "$2" "$4" "$3" "$5" "$6"
+}
+heartbeat() {
+    printf '{"type":"heartbeat","seq":%s,"sensor":"%s","timestamp":"%s"}' "$1" "$2" "$3"
+}
+status() {
+    if [ $# -ge 5 ]; then
+        printf '{"type":"status","seq":%s,"sensor":"%s","timestamp":"%s","state":"%s","detail":"%s"}' \
+            "$1" "$2" "$3" "$4" "$5"
+    else
+        printf '{"type":"status","seq":%s,"sensor":"%s","timestamp":"%s","state":"%s"}' \
+            "$1" "$2" "$3" "$4"
+    fi
+}
+TS=2026-12-05T16:09:00.123Z
+GOOD=$(reading 0 bme280 temperature "$TS" 22.41 C)
+LONG_DETAIL=$(printf 'd%.0s' $(seq 1 65))
+
+# 8. Each kind of invalid message is rejected with its reason; hub keeps running.
+BAD_WHY=(
+    "not valid JSON"
+    "not a JSON object"
+    "text after the JSON object"
+    "wrong fields for its type"
+    "wrong fields for its type"
+    "sensor and timestamp must be strings"
+    "measurement and unit must be strings"
+    "value must be a number"
+    "value is not finite"
+    "bad timestamp"
+    "bad timestamp"
+    "unknown sensor/measurement/unit combination"
+    "value out of range"
+    "value out of range"
+    "contains a backslash"
+    "missing or unknown type"
+    "missing or unknown type"
+    "seq must be a whole number from 0 to 2^53-1"
+    "seq must be a whole number from 0 to 2^53-1"
+    "seq must be a whole number from 0 to 2^53-1"
+    "seq must be a whole number from 0 to 2^53-1"
+    "unknown sensor"
+    "wrong fields for its type"
+    "wrong fields for its type"
+    "unknown state"
+    "detail must be a string of at most 64 characters"
+    "detail must be a string of at most 64 characters"
+)
+BAD_MSG=(
+    '{"type":"reading",'
+    '[1,2,3]'
+    "$GOOD"$'\n'
+    "${GOOD%\}},\"extra\":1}"
+    "{\"type\":\"reading\",\"seq\":0,\"sensor\":\"bme280\",\"sensor\":\"bme280\",\"timestamp\":\"$TS\",\"measurement\":\"temperature\",\"value\":22.41}"
+    "$(reading 0 7 temperature "$TS" 22.41 C | sed 's/"7"/7/')"
+    "$(reading 0 bme280 5 "$TS" 22.41 C | sed 's/"5"/5/')"
+    "$(reading 0 bme280 temperature "$TS" '"22.41"' C)"
+    "$(reading 0 bme280 temperature "$TS" 1e999 C)"
+    "$(reading 0 bme280 temperature "2026-12-05 16:09:00.123Z" 22.41 C)"
+    "$(reading 0 bme280 temperature "2026-13-05T16:09:00.123Z" 22.41 C)"
+    "$(reading 0 bme280 light "$TS" 300 lux)"
+    "$(reading 0 bme280 temperature "$TS" 150 C)"
+    "$(reading 0 veml7700 light "$TS" -1 lux)"
+    "$(reading 0 "$(printf 'bme\134u0032')" temperature "$TS" 22.41 C)"
+    "$(heartbeat 0 bme280 "$TS" | sed 's/"type"/"kind"/')"
+    "$(heartbeat 0 bme280 "$TS" | sed 's/"heartbeat"/"alarm"/')"
+    "$(heartbeat -1 bme280 "$TS")"
+    "$(heartbeat 1.5 bme280 "$TS")"
+    "$(heartbeat '"3"' bme280 "$TS")"
+    "$(heartbeat 9007199254740992 bme280 "$TS")"
+    "$(heartbeat 0 bme999 "$TS")"
+    "$(heartbeat 0 bme280 "$TS" | sed 's/}$/,"value":1}/')"
+    "{\"type\":\"status\",\"seq\":0,\"sensor\":\"bme280\",\"timestamp\":\"$TS\",\"detail\":\"x\"}"
+    "$(status 0 bme280 "$TS" broken)"
+    "$(status 0 bme280 "$TS" read_error "$LONG_DETAIL")"
+    "$(status 0 bme280 "$TS" read_error x | sed 's/"x"/5/')"
+)
+if start_hub; then
+    for m in "${BAD_MSG[@]}"; do
+        "$FAKE" "$SOCK" 1 0 "$m" >/dev/null
+    done
+    "$FAKE" "$SOCK" 1 0 "$GOOD" >/dev/null
+    wait_for 'hub: recv' 1
+    stop_hub
+    missing=
+    for i in "${!BAD_WHY[@]}"; do
+        # Each case must be rejected for its own reason, in send order.
+        line=$(grep 'hub: reject invalid message' "$OUT" | sed -n "$((i + 1))p")
+        case $line in
+            *"(${BAD_WHY[$i]})"*) ;;
+            *) missing="$missing [case $((i + 1)): ${BAD_WHY[$i]}]" ;;
+        esac
+    done
+    if [ -z "$missing" ] &&
+       grep -q "received=1 rejected=${#BAD_MSG[@]} " "$OUT" && [ "$HUB_STATUS" = 0 ]; then
+        ok "invalid messages rejected with reasons, hub keeps running"
+    else
+        bad "invalid messages rejected (exit=$HUB_STATUS)$missing"
+    fi
+else
+    bad "hub did not start"
+fi
+
+# 9. Every valid sensor/measurement/unit combination is accepted, range ends included.
+GOOD_MSG=(
+    "$(reading 0 bme280 temperature "$TS" -40 C)"
+    "$(reading 1 bme280 temperature "$TS" 85 C)"
+    "$(reading 2 bme280 humidity "$TS" 45.2 %RH)"
+    "$(reading 3 bme280 pressure "$TS" 1013.25 hPa)"
+    "$(reading 0 veml7700 light "$TS" 0 lux)"
+    "$(reading 1 veml7700 light "$TS" 120000 lux)"
+)
+if start_hub; then
+    for m in "${GOOD_MSG[@]}"; do
+        "$FAKE" "$SOCK" 1 0 "$m" >/dev/null
+    done
+    wait_for 'hub: recv' "${#GOOD_MSG[@]}"
+    stop_hub
+    if grep -q "received=${#GOOD_MSG[@]} rejected=0 heartbeats=0 lost=0\$" "$OUT" &&
+       [ "$HUB_STATUS" = 0 ]; then
+        ok "all valid sensor/measurement/unit combinations accepted"
+    else
+        bad "valid combinations accepted (exit=$HUB_STATUS)"
+    fi
+else
+    bad "hub did not start"
+fi
+
+# 10. Heartbeats are counted but not printed; status messages are printed.
+HB_MSG=(
+    "$(heartbeat 0 bme280 "$TS")"
+    "$(heartbeat 0 veml7700 "$TS")"
+    "$(status 1 bme280 "$TS" read_error "i2c read failed")"
+    "$(status 2 bme280 "$TS" recovered)"
+    "$(heartbeat 3 bme280 "$TS")"
+    "$(status 4 bme280 "$TS" ok "")"
+    "$(status 1 veml7700 "$TS" not_found)"
+)
+if start_hub; then
+    for m in "${HB_MSG[@]}"; do
+        "$FAKE" "$SOCK" 1 0 "$m" >/dev/null
+    done
+    wait_for 'hub: status' 4
+    stop_hub
+    if grep -qx 'hub: status bme280 read_error: i2c read failed' "$OUT" &&
+       grep -qx 'hub: status bme280 recovered' "$OUT" &&
+       grep -qx 'hub: status bme280 ok' "$OUT" &&
+       grep -qx 'hub: status veml7700 not_found' "$OUT" &&
+       ! grep -q '"heartbeat"' "$OUT" &&
+       grep -q 'received=7 rejected=0 heartbeats=3 lost=0$' "$OUT" && [ "$HUB_STATUS" = 0 ]; then
+        ok "heartbeats counted silently, status messages printed"
+    else
+        bad "heartbeats and status messages (exit=$HUB_STATUS)"
+    fi
+else
+    bad "hub did not start"
+fi
+
+# 11. A seq gap is reported as lost messages; a seq drop as a restart.
+SEQ_MSG=(
+    "$(reading 0 bme280 temperature "$TS" 22.0 C)"
+    "$(reading 1 bme280 temperature "$TS" 22.0 C)"
+    "$(reading 4 bme280 temperature "$TS" 22.0 C)"
+    "$(heartbeat 5 bme280 "$TS")"
+    "$(reading 0 bme280 temperature "$TS" 22.0 C)"
+)
+if start_hub; then
+    for m in "${SEQ_MSG[@]}"; do
+        "$FAKE" "$SOCK" 1 0 "$m" >/dev/null
+    done
+    wait_for 'hub: recv' 4
+    stop_hub
+    if grep -qx 'hub: bme280 lost 2 message(s): seq 4, expected 2' "$OUT" &&
+       grep -qx 'hub: bme280 seq reset to 0 (expected 6): sensor restarted?' "$OUT" &&
+       grep -q 'received=5 rejected=0 heartbeats=1 lost=2$' "$OUT" && [ "$HUB_STATUS" = 0 ]; then
+        ok "seq gap counted as lost, seq drop reported as restart"
+    else
+        bad "seq gap and reset (exit=$HUB_STATUS)"
+    fi
+else
+    bad "hub did not start"
+fi
+
+# 12. A sensor sending every second is not flagged; once it goes quiet it is
+#     flagged missing after RT_HEARTBEAT_TIMEOUT_MS (5 s), and back when it
+#     returns. A sensor never heard from is not flagged.
+if start_hub; then
+    "$FAKE" "$SOCK" 7 1000 >/dev/null # 7 readings, 1 s apart, seq 0..6
+    early_missing=$(grep -c 'missing' "$OUT")
+    SAVED_LIMIT=$LIMIT
+    LIMIT=$((LIMIT + 80))
+    wait_for 'hub: bme280 missing' 1
+    LIMIT=$SAVED_LIMIT
+    "$FAKE" "$SOCK" 1 0 "$(heartbeat 7 bme280 "$TS")" >/dev/null
+    wait_for 'hub: bme280 back after' 1
+    stop_hub
+    quiet=$(sed -n 's/^hub: bme280 missing: nothing heard for \([0-9]*\) ms$/\1/p' "$OUT")
+    if [ "$early_missing" = 0 ] && [ -n "$quiet" ] && [ "$quiet" -ge 5000 ] &&
+       grep -q 'hub: bme280 back after' "$OUT" && ! grep -q 'veml7700' "$OUT" &&
+       grep -q 'received=8 rejected=0 heartbeats=1 lost=0$' "$OUT" && [ "$HUB_STATUS" = 0 ]; then
+        ok "quiet sensor flagged missing after 5 s, then back"
+    else
+        bad "missing and back (exit=$HUB_STATUS, early=$early_missing, quiet=$quiet)"
+    fi
+else
+    bad "hub did not start"
+fi
+
+# 13. Heartbeat and status messages built with the header's sender formats
+#     (RT_HEARTBEAT_FMT, RT_STATUS_FMT) are accepted.
+if start_hub; then
+    "$FAKE" "$SOCK" 3 0 @heartbeat >/dev/null
+    "$FAKE" "$SOCK" 2 0 @status >/dev/null
+    wait_for 'hub: status' 2
+    stop_hub
+    if [ "$(grep -cx 'hub: status veml7700 ok' "$OUT")" = 2 ] &&
+       grep -q 'received=5 rejected=0 heartbeats=3 lost=0$' "$OUT" && [ "$HUB_STATUS" = 0 ]; then
+        ok "header heartbeat and status formats accepted"
+    else
+        bad "header heartbeat and status formats (exit=$HUB_STATUS)"
+    fi
+else
+    bad "hub did not start"
+fi
+
+# 14. Limits are inclusive: a 64-character detail and seq 2^53-1 are accepted.
+DETAIL64=$(printf 'd%.0s' $(seq 1 64))
+if start_hub; then
+    "$FAKE" "$SOCK" 1 0 "$(status 0 bme280 "$TS" read_error "$DETAIL64")" >/dev/null
+    "$FAKE" "$SOCK" 1 0 "$(heartbeat 9007199254740991 veml7700 "$TS")" >/dev/null
+    "$FAKE" "$SOCK" 1 0 "$(status 1 bme280 "$TS" recovered)" >/dev/null
+    wait_for 'hub: status' 2
+    stop_hub
+    if grep -qx "hub: status bme280 read_error: $DETAIL64" "$OUT" &&
+       grep -q 'received=3 rejected=0 heartbeats=1 lost=0$' "$OUT" && [ "$HUB_STATUS" = 0 ]; then
+        ok "64-character detail and maximum seq accepted"
+    else
+        bad "detail and seq limits (exit=$HUB_STATUS)"
+    fi
+else
+    bad "hub did not start"
+fi
+
 echo "passed=$pass failed=$fail"
 [ "$fail" = 0 ]

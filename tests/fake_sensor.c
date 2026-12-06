@@ -2,8 +2,12 @@
  * fake_sensor.c - test-only sender that imitates a sensor process.
  *
  * Usage: fake_sensor <socket_path> <count> <interval_ms> [raw_message]
- * Without raw_message, sends a valid BME280 temperature reading built with
- * RT_MSG_FMT. With it, sends that text exactly (for bad-input tests).
+ * Without raw_message, sends valid BME280 temperature readings built with
+ * RT_READING_FMT, with seq 0, 1, 2, ... raw_message "@heartbeat" instead
+ * sends BME280 heartbeats built with RT_HEARTBEAT_FMT, and "@status" sends
+ * VEML7700 "ok" status messages built with RT_STATUS_FMT (empty detail), so
+ * the header's sender formats are tested too. Any other raw_message is sent
+ * exactly as given (for bad-input and hand-built message tests).
  * Send failures are counted, not fatal, matching the sensor contract.
  */
 
@@ -88,10 +92,12 @@ int main(int argc, char *argv[])
         size_t len;
         ssize_t n;
 
-        if (argc == 5) {
+        if (argc == 5 && strcmp(argv[4], "@heartbeat") != 0 &&
+            strcmp(argv[4], "@status") != 0) {
             out = argv[4];
             len = strlen(out);
         } else {
+            unsigned long long seq = (unsigned long long)i;
             int m;
 
             if (make_timestamp(ts) == -1) {
@@ -99,8 +105,14 @@ int main(int argc, char *argv[])
                 status = 1;
                 break;
             }
-            m = snprintf(msg, sizeof msg, RT_MSG_FMT, RT_SENSOR_BME280,
-                         RT_MEAS_TEMPERATURE, ts, 22.41, RT_UNIT_C);
+            if (argc == 5 && strcmp(argv[4], "@heartbeat") == 0)
+                m = snprintf(msg, sizeof msg, RT_HEARTBEAT_FMT, seq, RT_SENSOR_BME280, ts);
+            else if (argc == 5)
+                m = snprintf(msg, sizeof msg, RT_STATUS_FMT, seq, RT_SENSOR_VEML7700, ts,
+                             RT_STATE_OK, "");
+            else
+                m = snprintf(msg, sizeof msg, RT_READING_FMT, seq, RT_SENSOR_BME280, ts,
+                             RT_MEAS_TEMPERATURE, 22.41, RT_UNIT_C);
             if (m < 0 || m >= RT_MSG_MAX) {
                 fprintf(stderr, "fake_sensor: message does not fit\n");
                 status = 1;

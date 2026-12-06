@@ -1,17 +1,24 @@
 /*
  * hub.c - RoomTrace hub: receives sensor readings over a Unix datagram socket.
  *
- * Step 2: receive and print datagrams, reject empty or oversized ones, shut
- * down cleanly on SIGTERM/SIGINT. Validation and logging come later.
+ * Step 3: receive datagrams, reject empty or oversized ones, parse each with
+ * cJSON and reject any that break the contract in roomtrace_msg.h. Print
+ * readings and status messages; count heartbeats without printing them.
+ * Track each sensor's seq (report lost messages and restarts) and when it was
+ * last heard from (report it missing after RT_HEARTBEAT_TIMEOUT_MS, and back
+ * when it returns). Shut down cleanly on SIGTERM/SIGINT. Logging comes later.
  *
  * Usage: hub [socket_path]   (default RT_SOCK_PATH)
  * Exit codes: 0 clean shutdown, 1 startup failure, 2 runtime failure.
  */
 
 #include <errno.h>
+#include <math.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -19,9 +26,302 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "cJSON.h"
 #include "roomtrace_msg.h"
 
 static volatile sig_atomic_t stop_requested;
+
+/* Set when cJSON's malloc fails, so that is not reported as bad JSON. */
+static int alloc_failed;
+
+static void *checked_malloc(size_t size)
+{
+    void *p = malloc(size);
+
+    if (p == NULL)
+        alloc_failed = 1;
+    return p;
+}
+
+/*
+ * Valid sensor/measurement/unit combinations from roomtrace_msg.h, with the
+ * accepted value range: each part's datasheet operating range.
+ */
+static const struct {
+    const char *sensor, *measurement, *unit;
+    double min, max;
+} combos[] = {
+    { RT_SENSOR_BME280,   RT_MEAS_TEMPERATURE, RT_UNIT_C,   -40.0,     85.0 },
+    { RT_SENSOR_BME280,   RT_MEAS_HUMIDITY,    RT_UNIT_RH,    0.0,    100.0 },
+    { RT_SENSOR_BME280,   RT_MEAS_PRESSURE,    RT_UNIT_HPA, 300.0,   1100.0 },
+    { RT_SENSOR_VEML7700, RT_MEAS_LIGHT,       RT_UNIT_LUX,   0.0, 120000.0 },
+};
+
+/* True if s[from..from+count) are digits whose value is in [min, max]. */
+static int digits_in_range(const char *s, int from, int count, int min, int max)
+{
+    int v = 0;
+
+    for (int i = from; i < from + count; i++) {
+        if (s[i] < '0' || s[i] > '9')
+            return 0;
+        v = v * 10 + (s[i] - '0');
+    }
+    return v >= min && v <= max;
+}
+
+/*
+ * "YYYY-MM-DDTHH:MM:SS.mmmZ". Any year is accepted: a Pi without network or
+ * RTC may boot with a wrong clock, and its readings must not be dropped.
+ */
+static int valid_timestamp(const char *ts)
+{
+    return strlen(ts) == RT_TS_LEN &&
+           ts[4] == '-' && ts[7] == '-' && ts[10] == 'T' && ts[13] == ':' &&
+           ts[16] == ':' && ts[19] == '.' && ts[23] == 'Z' &&
+           digits_in_range(ts, 0, 4, 0, 9999) && digits_in_range(ts, 5, 2, 1, 12) &&
+           digits_in_range(ts, 8, 2, 1, 31) && digits_in_range(ts, 11, 2, 0, 23) &&
+           digits_in_range(ts, 14, 2, 0, 59) && digits_in_range(ts, 17, 2, 0, 59) &&
+           digits_in_range(ts, 20, 3, 0, 999);
+}
+
+/* The string value of field name, or NULL if it is missing or not a string. */
+static const char *get_string(const cJSON *root, const char *name)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(root, name);
+
+    return cJSON_IsString(item) ? item->valuestring : NULL;
+}
+
+/* The parts of a valid message that the hub acts on. */
+struct message {
+    enum { MSG_READING, MSG_HEARTBEAT, MSG_STATUS } type;
+    unsigned long long seq;
+    size_t sensor;                  /* index into sensors[] */
+    char state[16];                 /* status only */
+    char detail[RT_DETAIL_MAX + 1]; /* status only, may be empty */
+};
+
+/* Per-sensor tracking: sequence numbers and when it was last heard from. */
+static struct sensor {
+    const char *name;
+    int seen;                    /* a valid message has arrived */
+    int missing;                 /* flagged, and nothing heard since */
+    unsigned long long next_seq; /* seq expected next */
+    struct timespec last;        /* CLOCK_MONOTONIC time of last message */
+} sensors[] = {
+    { .name = RT_SENSOR_BME280 },
+    { .name = RT_SENSOR_VEML7700 },
+};
+
+#define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+
+/* Index of s in list, or -1. */
+static int find(const char *const *list, size_t n, const char *s)
+{
+    for (size_t i = 0; i < n; i++)
+        if (strcmp(list[i], s) == 0)
+            return (int)i;
+    return -1;
+}
+
+/* True if root has exactly the n fields in names[], plus "detail" if allowed. */
+static int has_exact_fields(const cJSON *root, const char *const *names, size_t n,
+                            int detail_allowed)
+{
+    size_t want = n;
+
+    for (size_t i = 0; i < n; i++)
+        if (cJSON_GetObjectItemCaseSensitive(root, names[i]) == NULL)
+            return 0;
+    if (detail_allowed && cJSON_GetObjectItemCaseSensitive(root, "detail") != NULL)
+        want++;
+    /* Every required name was found, so with this count there are no
+     * extra fields and no duplicates. */
+    return cJSON_GetArraySize(root) == (int)want;
+}
+
+/* Fields of a reading: the type's "measurement", "value", "unit". */
+static const char *check_reading(const cJSON *root, const char *sensor)
+{
+    const char *measurement = get_string(root, "measurement");
+    const char *unit = get_string(root, "unit");
+    const cJSON *value = cJSON_GetObjectItemCaseSensitive(root, "value");
+
+    if (measurement == NULL || unit == NULL)
+        return "measurement and unit must be strings";
+    if (!cJSON_IsNumber(value))
+        return "value must be a number";
+    if (!isfinite(value->valuedouble))
+        return "value is not finite";
+    for (size_t i = 0; i < COUNT(combos); i++) {
+        if (strcmp(sensor, combos[i].sensor) == 0 &&
+            strcmp(measurement, combos[i].measurement) == 0 &&
+            strcmp(unit, combos[i].unit) == 0) {
+            if (value->valuedouble < combos[i].min || value->valuedouble > combos[i].max)
+                return "value out of range";
+            return NULL;
+        }
+    }
+    return "unknown sensor/measurement/unit combination";
+}
+
+/*
+ * Returns NULL if buf[0..len) is a valid message per roomtrace_msg.h and
+ * fills *msg; otherwise returns the reason it is not valid.
+ */
+static const char *check_message(const char *buf, size_t len, struct message *msg)
+{
+    static const char *const types[] = { RT_TYPE_READING, RT_TYPE_HEARTBEAT,
+                                         RT_TYPE_STATUS };
+    static const char *const sensor_names[] = { RT_SENSOR_BME280, RT_SENSOR_VEML7700 };
+    static const char *const states[] = { RT_STATE_OK, RT_STATE_READ_ERROR,
+                                          RT_STATE_NOT_FOUND, RT_STATE_RECOVERED };
+    static const char *const reading_fields[] = { "type", "seq", "sensor", "timestamp",
+                                                  "measurement", "value", "unit" };
+    static const char *const heartbeat_fields[] = { "type", "seq", "sensor", "timestamp" };
+    static const char *const status_fields[] = { "type", "seq", "sensor", "timestamp",
+                                                 "state" };
+    const char *why = NULL, *end = NULL;
+    const char *type, *sensor, *ts;
+    const cJSON *seq;
+    cJSON *root;
+    int t, k;
+
+    if (memchr(buf, '\0', len) != NULL)
+        return "contains a NUL byte";
+    if (memchr(buf, '\\', len) != NULL)
+        return "contains a backslash";
+
+    alloc_failed = 0;
+    root = cJSON_ParseWithLengthOpts(buf, len, &end, 0);
+    if (root == NULL)
+        return alloc_failed ? "out of memory while parsing" : "not valid JSON";
+
+    if (end != buf + len) {
+        why = "text after the JSON object";
+        goto done;
+    }
+    if (!cJSON_IsObject(root)) {
+        why = "not a JSON object";
+        goto done;
+    }
+    type = get_string(root, "type");
+    t = type == NULL ? -1 : find(types, COUNT(types), type);
+    if (t == -1) {
+        why = "missing or unknown type";
+        goto done;
+    }
+    if ((t == MSG_READING &&
+         !has_exact_fields(root, reading_fields, COUNT(reading_fields), 0)) ||
+        (t == MSG_HEARTBEAT &&
+         !has_exact_fields(root, heartbeat_fields, COUNT(heartbeat_fields), 0)) ||
+        (t == MSG_STATUS &&
+         !has_exact_fields(root, status_fields, COUNT(status_fields), 1))) {
+        why = "wrong fields for its type";
+        goto done;
+    }
+
+    sensor = get_string(root, "sensor");
+    ts = get_string(root, "timestamp");
+    if (sensor == NULL || ts == NULL) {
+        why = "sensor and timestamp must be strings";
+        goto done;
+    }
+    seq = cJSON_GetObjectItemCaseSensitive(root, "seq");
+    if (!cJSON_IsNumber(seq) || !isfinite(seq->valuedouble) || seq->valuedouble < 0 ||
+        seq->valuedouble > (double)RT_SEQ_MAX ||
+        floor(seq->valuedouble) != seq->valuedouble) {
+        why = "seq must be a whole number from 0 to 2^53-1";
+        goto done;
+    }
+    k = find(sensor_names, COUNT(sensor_names), sensor);
+    if (k == -1) {
+        why = "unknown sensor";
+        goto done;
+    }
+    if (!valid_timestamp(ts)) {
+        why = "bad timestamp";
+        goto done;
+    }
+
+    msg->type = t;
+    msg->seq = (unsigned long long)seq->valuedouble;
+    msg->sensor = (size_t)k;
+    msg->state[0] = '\0';
+    msg->detail[0] = '\0';
+
+    if (t == MSG_READING) {
+        why = check_reading(root, sensor);
+    } else if (t == MSG_STATUS) {
+        const char *state = get_string(root, "state");
+        const cJSON *detail = cJSON_GetObjectItemCaseSensitive(root, "detail");
+
+        if (state == NULL || find(states, COUNT(states), state) == -1) {
+            why = "unknown state";
+            goto done;
+        }
+        if (detail != NULL &&
+            (!cJSON_IsString(detail) || strlen(detail->valuestring) > RT_DETAIL_MAX)) {
+            why = "detail must be a string of at most 64 characters";
+            goto done;
+        }
+        /* Lengths checked above, so these copies cannot truncate. */
+        memcpy(msg->state, state, strlen(state) + 1);
+        if (detail != NULL)
+            memcpy(msg->detail, detail->valuestring, strlen(detail->valuestring) + 1);
+    }
+
+done:
+    cJSON_Delete(root);
+    return why;
+}
+
+/* Milliseconds from a to b. */
+static long long elapsed_ms(const struct timespec *a, const struct timespec *b)
+{
+    return (long long)(b->tv_sec - a->tv_sec) * 1000 + (b->tv_nsec - a->tv_nsec) / 1000000;
+}
+
+/* Track seq and last-heard time for a valid message; returns messages lost. */
+static unsigned long long track(const struct message *msg, const struct timespec *now)
+{
+    struct sensor *s = &sensors[msg->sensor];
+    unsigned long long lost = 0;
+
+    if (s->seen && msg->seq > s->next_seq) {
+        lost = msg->seq - s->next_seq;
+        printf("hub: %s lost %llu message(s): seq %llu, expected %llu\n", s->name, lost,
+               msg->seq, s->next_seq);
+    } else if (s->seen && msg->seq < s->next_seq) {
+        printf("hub: %s seq reset to %llu (expected %llu): sensor restarted?\n", s->name,
+               msg->seq, s->next_seq);
+    }
+    if (s->missing)
+        printf("hub: %s back after %lld ms\n", s->name, elapsed_ms(&s->last, now));
+    s->seen = 1;
+    s->missing = 0;
+    s->next_seq = msg->seq + 1;
+    s->last = *now;
+    return lost;
+}
+
+/* Flag each sensor not heard from for RT_HEARTBEAT_TIMEOUT_MS (once per gap). */
+static void check_liveness(const struct timespec *now)
+{
+    for (size_t i = 0; i < COUNT(sensors); i++) {
+        struct sensor *s = &sensors[i];
+        long long quiet;
+
+        if (!s->seen || s->missing)
+            continue;
+        quiet = elapsed_ms(&s->last, now);
+        if (quiet >= RT_HEARTBEAT_TIMEOUT_MS) {
+            s->missing = 1;
+            printf("hub: %s missing: nothing heard for %lld ms\n", s->name, quiet);
+        }
+    }
+}
 
 static void on_signal(int sig)
 {
@@ -113,7 +413,9 @@ int main(int argc, char *argv[])
 {
     const char *path = RT_SOCK_PATH;
     char buf[RT_MSG_MAX + 1];
-    unsigned long received = 0, rejected = 0;
+    cJSON_Hooks hooks = { .malloc_fn = checked_malloc, .free_fn = free };
+    unsigned long received = 0, rejected = 0, heartbeats = 0;
+    unsigned long long lost = 0;
     int fd, status = 0;
 
     if (argc > 2) {
@@ -130,15 +432,28 @@ int main(int argc, char *argv[])
         fprintf(stderr, "hub: cannot install signal handlers: %s\n", strerror(errno));
         return 1;
     }
+    cJSON_InitHooks(&hooks);
     fd = open_socket(path);
     if (fd == -1)
         return 1;
     printf("hub: listening on %s\n", path);
 
     while (!stop_requested) {
-        /* MSG_TRUNC: n is the datagram's real length, even if it didn't fit. */
-        ssize_t n = recv(fd, buf, RT_MSG_MAX, MSG_TRUNC);
+        struct message msg;
+        struct timespec now;
+        const char *why;
+        ssize_t n;
 
+        /* Runs at least once a second (the receive timeout). */
+        if (clock_gettime(CLOCK_MONOTONIC, &now) == -1) {
+            fprintf(stderr, "hub: clock_gettime: %s\n", strerror(errno));
+            status = 2;
+            break;
+        }
+        check_liveness(&now);
+
+        /* MSG_TRUNC: n is the datagram's real length, even if it didn't fit. */
+        n = recv(fd, buf, RT_MSG_MAX, MSG_TRUNC);
         if (n == -1) {
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
                 continue; /* signal or 1 s timeout: re-check stop_requested */
@@ -157,8 +472,27 @@ int main(int argc, char *argv[])
             continue;
         }
         buf[n] = '\0';
+        why = check_message(buf, (size_t)n, &msg);
+        if (why != NULL) {
+            rejected++;
+            printf("hub: reject invalid message (%s): %s\n", why, buf);
+            continue;
+        }
         received++;
-        printf("hub: recv %zd bytes: %s\n", n, buf);
+        if (clock_gettime(CLOCK_MONOTONIC, &now) == -1) {
+            fprintf(stderr, "hub: clock_gettime: %s\n", strerror(errno));
+            status = 2;
+            break;
+        }
+        lost += track(&msg, &now);
+        if (msg.type == MSG_READING) {
+            printf("hub: recv %zd bytes: %s\n", n, buf);
+        } else if (msg.type == MSG_STATUS) {
+            printf("hub: status %s %s%s%s\n", sensors[msg.sensor].name, msg.state,
+                   msg.detail[0] != '\0' ? ": " : "", msg.detail);
+        } else {
+            heartbeats++;
+        }
     }
 
     if (close(fd) == -1) {
@@ -169,7 +503,8 @@ int main(int argc, char *argv[])
         report("cannot remove socket", path);
         status = 2;
     }
-    printf("hub: shutdown received=%lu rejected=%lu\n", received, rejected);
+    printf("hub: shutdown received=%lu rejected=%lu heartbeats=%lu lost=%llu\n",
+           received, rejected, heartbeats, lost);
     if (fflush(stdout) == EOF)
         status = 2;
     return status;

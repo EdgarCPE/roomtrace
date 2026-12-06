@@ -4,12 +4,13 @@ CFLAGS := -std=c17 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -g -O1 -Iincl
 HUB_BIN  := build/hub
 FAKE_BIN := build/fake_sensor
 HDRS     := include/roomtrace_msg.h
+CJSON    := third_party/cjson
 
 all: $(HUB_BIN) $(FAKE_BIN)
 
-$(HUB_BIN): src/hub.c $(HDRS)
+$(HUB_BIN): src/hub.c $(CJSON)/cJSON.c $(CJSON)/cJSON.h $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) src/hub.c -o $@
+	$(CC) $(CFLAGS) -I$(CJSON) src/hub.c $(CJSON)/cJSON.c -o $@ -lm
 
 $(FAKE_BIN): tests/fake_sensor.c $(HDRS)
 	@mkdir -p build

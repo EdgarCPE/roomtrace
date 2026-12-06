@@ -59,3 +59,24 @@ Step 3: add cJSON in third_party/ and validate readings (fields in any order, ty
 
 ### OPEN
 Leen to confirm roomtrace_msg.h, the sample rate, and adding MSG_DONTWAIT to the contract. Tell Leen about the shared Makefile/CLAUDE.md changes. Owner of analysis + interface still TBD. About a day behind schedule.
+
+
+## 2026-12-05 (Step 3)
+
+### STATE
+Step 3 done (uncommitted at time of writing): the hub parses every datagram with cJSON and validates it against roomtrace_msg.h revision 2 (still PROPOSED), which adds "type" and "seq" plus heartbeat and status messages. The hub tracks each sensor's seq and last-heard time. make test, make asan CC=clang, and make memcheck all pass 14/14.
+
+### DID
+Vendored cJSON 1.7.18 unmodified in third_party/cjson/ (MIT LICENSE, README with source and SHA-256) and linked it into the hub in the Makefile. Rewrote the header for three message types (reading, heartbeat, status), states ok/read_error/not_found/recovered, optional detail (max 64 chars), heartbeat 1 s / timeout 5 s, sample periods (VEML7700 1 s, BME280 10 s), and RT_READING_FMT/RT_HEARTBEAT_FMT/RT_STATUS_FMT. In src/hub.c: exact-field check per type, types, datasheet value ranges, timestamp format, seq range 0..2^53-1, NUL/backslash rejection, reject reasons printed; per-sensor seq tracking (gap = lost, drop = restart); missing after 5 s quiet and back on return; heartbeats counted, not printed. fake_sensor sends the new format and can send @heartbeat/@status built from the header formats. Added tests 8-14.
+
+### DECIDED
+One socket only: sensors send heartbeats to the hub, the hub tracks last-heard per sensor, and the supervisor will get liveness from the hub. Any valid message counts as alive. Heartbeats are not logged individually (only missing/back and status). "Flag" means log a warning; restart only if the process exited. Any timestamp year is accepted, since a Pi without network or RTC may boot with a wrong clock. Value ranges are datasheet ranges (-40..85 C, 0..100 %RH, 300..1100 hPa, 0..120000 lux). A failed cJSON malloc is reported as out of memory, not as bad JSON (malloc hook). Edgar approved the shared Makefile change on edgar-hub-storage because Leen has no code in the repo yet.
+
+### LEARNED
+Claude's tool input decoded the text 2 into "2" before writing the file, so the first backslash test never contained a backslash; Claude at first wrongly blamed bash's printf. Fix: build the backslash with printf '\134'. cJSON's ParseWithLengthOpts with require_null_terminated=0 leaves the end pointer right after the value, so comparing it to buf+len rejects trailing newlines and garbage. Verified test 14 by building two off-by-one mutants (detail length, max seq) in scratch; both failed it.
+
+### NEXT FIRST STEP
+Get Leen's confirmation of roomtrace_msg.h revision 2, then commit Step 3 and start the append-only log (records with seq + CRC32, truncation-at-every-offset recovery tests).
+
+### OPEN
+Leen to confirm header revision 2 (seq rules, state names, optional detail, any-message-counts-as-alive) and review the Makefile change. No test for NUL rejection (fake_sensor takes argv). A sensor never heard from is not flagged; the supervisor must catch a sensor process that never starts. Hub-to-supervisor liveness path not built yet. docs/edgar/PROMPTLOG.md and REFLECTION.md not started. Push needs SSH fixed on this machine. Owner of analysis + interface still TBD.
