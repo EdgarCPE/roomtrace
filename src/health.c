@@ -26,7 +26,7 @@ void health_fail(struct health *h, double now, int err, uint64_t seq)
         h->first_err = now;
         h->backoff_s = 1;
         rt_log("SENSOR_ERR errno=%d (%s)", -err, strerror(-err));
-        sender_status(h->tx, seq, "SENSOR_ERR", detail);
+        sender_status(h->tx, seq, "read_error", detail);
     } else {
         h->backoff_s *= 2;
         if (h->backoff_s > HEALTH_BACKOFF_MAX_S)
@@ -38,7 +38,7 @@ void health_fail(struct health *h, double now, int err, uint64_t seq)
     if (!h->degraded && now - h->first_err >= HEALTH_DEGRADED_AFTER_S) {
         h->degraded = true;
         rt_log("DEGRADED after %.0f s of errors", now - h->first_err);
-        sender_status(h->tx, seq, "DEGRADED", detail);
+        
     }
     h->retry_at = now + h->backoff_s;
 }
@@ -51,7 +51,7 @@ void health_ok(struct health *h, double now, uint64_t seq)
     double gap = now - h->first_err;
     snprintf(detail, sizeof detail, "gap=%.0fs", gap);
     rt_log("RECOVERED after %.0f s (%lu failed attempts)", gap, h->attempts);
-    sender_status(h->tx, seq, "RECOVERED", detail);
+    sender_status(h->tx, seq, "recovered", detail);
 
     h->failing = false;
     h->degraded = false;
