@@ -26,6 +26,7 @@ struct sender {
     struct sockaddr_un hub;
     socklen_t hub_len;
     const char *sensor;
+    uint64_t next_seq;
     bool hub_down;
     struct pending_msg *ring;
     size_t cap, head, count;
