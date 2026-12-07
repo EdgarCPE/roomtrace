@@ -170,12 +170,13 @@ int sender_reading(struct sender *s, uint64_t seq, const struct timespec *ts,
 {
     (void)raw;
     (void)flag;
+    (void)seq;
 
     if (!isfinite(value))
         return -EINVAL;
 
     struct jbuf b;
-    jb_head(s, &b, "reading", seq, ts);
+    jb_head(s, &b, "reading", s->next_seq++, ts);
     jb_add(&b, ",\"measurement\":\"%s\",\"value\":%.*f,\"unit\":\"%s\"",
            measurement, decimals, value, unit);
     jb_tail(&b);
@@ -184,8 +185,9 @@ int sender_reading(struct sender *s, uint64_t seq, const struct timespec *ts,
 
 int sender_status(struct sender *s, uint64_t seq, const char *status, const char *detail)
 {
+    (void)seq;
     struct jbuf b;
-    jb_head(s, &b, "status", seq, NULL);
+    jb_head(s, &b, "status", s->next_seq++, NULL);
     jb_add(&b, ",\"state\":\"%s\"", status);
     if (detail)
         jb_add(&b, ",\"detail\":\"%s\"", detail);
@@ -195,13 +197,15 @@ int sender_status(struct sender *s, uint64_t seq, const char *status, const char
 
 int sender_heartbeat(struct sender *s, uint64_t seq)
 {
-    /* The backlog goes first; if it can't, the hub is down anyway. */
+    (void)seq;
+    uint64_t heartbeat_seq = s->next_seq++;
+
     int r = sender_flush(s);
     if (r < 0)
         return r;
 
     struct jbuf b;
-    jb_head(s, &b, "heartbeat", seq, NULL);
+    jb_head(s, &b, "heartbeat", heartbeat_seq, NULL);
     jb_tail(&b);
     r = try_send(s, b.buf, b.len);
     if (r < 0)
