@@ -198,21 +198,25 @@ int sender_status(struct sender *s, uint64_t seq, const char *status, const char
 int sender_heartbeat(struct sender *s, uint64_t seq)
 {
     (void)seq;
-    uint64_t heartbeat_seq = s->next_seq++;
 
+    /* The backlog goes first; if it can't, the hub is down anyway. */
     int r = sender_flush(s);
     if (r < 0)
         return r;
 
     struct jbuf b;
-    jb_head(s, &b, "heartbeat", heartbeat_seq, NULL);
+    jb_head(s, &b, "heartbeat", s->next_seq, NULL);
     jb_tail(&b);
     r = try_send(s, b.buf, b.len);
-    if (r < 0)
+    if (r < 0) {
+        /* Heartbeats are never resent, so an unsent one must not use up a
+         * seq number: the hub would count it as a lost message. */
         note_down(s, r);
-    else
-        note_up(s, 0);
-    return r;
+        return r;
+    }
+    s->next_seq++;
+    note_up(s, 0);
+    return 0;
 }
 
 void sender_close(struct sender *s)
