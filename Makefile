@@ -8,7 +8,12 @@ SUP_BIN  := build/supervisor
 HDRS     := include/roomtrace_msg.h
 CJSON    := third_party/cjson
 
-all: $(HUB_BIN) $(FAKE_BIN) $(LOG_TEST) $(SUP_BIN)
+LIGHT_BIN   := build/rt-light
+CLIMATE_BIN := build/rt-climate
+SENSOR_COMMON := src/util.c src/i2c.c src/loop.c src/sender.c src/health.c
+SENSOR_HDRS := src/util.h src/i2c.h src/loop.h src/sender.h src/health.h
+
+all: $(HUB_BIN) $(FAKE_BIN) $(LOG_TEST) $(SUP_BIN) $(LIGHT_BIN) $(CLIMATE_BIN)
 
 $(HUB_BIN): src/hub.c src/rtlog.c src/rtlog.h src/rss.c src/rss.h $(CJSON)/cJSON.c $(CJSON)/cJSON.h $(HDRS)
 	@mkdir -p build
@@ -25,6 +30,13 @@ $(LOG_TEST): tests/test_log.c src/rtlog.c src/rtlog.h
 $(FAKE_BIN): tests/fake_sensor.c $(HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) tests/fake_sensor.c -o $@
+$(LIGHT_BIN): src/rt_light.c src/veml7700.c src/veml7700.h $(SENSOR_COMMON) $(SENSOR_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE src/rt_light.c src/veml7700.c $(SENSOR_COMMON) -o $@ -lm
+
+$(CLIMATE_BIN): src/rt_climate.c src/bme280.c src/bme280.h $(SENSOR_COMMON) $(SENSOR_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE src/rt_climate.c src/bme280.c $(SENSOR_COMMON) -o $@ -lm
 
 test: all
 	$(LOG_TEST)
