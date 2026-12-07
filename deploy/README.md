@@ -100,6 +100,36 @@ or unplug a sensor for ten minutes: its process keeps sending heartbeats
 and `read_error` status messages, so the hub logs those, and the readings
 return when it is plugged back in.
 
+### After the soak: the report
+
+When the 48 hours are up, stop the service (so the logs stop changing),
+copy the logs somewhere safe unedited, and run the report on the copy:
+```
+sudo systemctl stop roomtrace
+sudo cp -a /var/lib/roomtrace ~/soak-logs && sudo chown -R $USER ~/soak-logs
+cd ~/roomtrace
+python3 tools/soak_report.py ~/soak-logs --csv ~/soak-csv > ~/soak-report.txt
+```
+It changes nothing in the logs. It checks them with `build/rtlogcat` first
+and uses only valid records, then reports:
+- **INTEGRITY**: damaged records, seq breaks, missing rotated files.
+- **SPAN**: start, end and length of the run.
+- **HEALTH RECORDS**: the hourly records from the supervisor and the hub,
+  and any interval longer than an hour.
+- **MEMORY**: RSS of each process (first, last, min, max, growth per day);
+  a steady rise within one process is flagged as a possible leak.
+- **RESTARTS AND FAULTS**: a timeline of exits, kills, failed starts, hub
+  restarts and log recoveries, sensors missing and back, lost messages.
+- **MISSING READINGS**: for each sensor and measurement, expected (from
+  the cadence in `roomtrace_msg.h`) versus received, coverage, the largest
+  gaps, lost messages and status messages.
+- **FINDINGS**: everything above worth a look, in one list.
+
+`--csv` also writes `supervisor_health.csv`, `hub_health.csv`,
+`memory.csv`, `gaps.csv` and `events.csv` for the plots in EVALUATION.md.
+Exit 0 means the report was written; 2 means the logs or `rtlogcat` could
+not be read.
+
 ## 6. What the sensor programs must do (Leen)
 
 The supervisor and hub expect these of `bme280` and `veml7700`:

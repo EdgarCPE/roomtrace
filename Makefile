@@ -37,6 +37,7 @@ test: all
 	bash tests/test_supervisor.sh $(SUP_BIN) $(HUB_BIN) $(FAKE_BIN)
 	bash tests/test_deploy.sh $(SUP_BIN) $(HUB_BIN) $(FAKE_BIN)
 	bash tests/test_logcat.sh $(LOGCAT_BIN) $(HUB_BIN) $(FAKE_BIN)
+	python3 tests/test_soak_report.py $(LOGCAT_BIN) $(SUP_BIN) $(HUB_BIN) $(FAKE_BIN)
 
 # Sanitizer findings exit 97/98 so they can never look like a passing exit 0 or 1.
 asan: CFLAGS += -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer

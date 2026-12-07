@@ -332,3 +332,24 @@ Items 6-7 on the Pi with Leen, or items 8-9 (latency measurement, soak analysis 
 
 ### OPEN
 Real power-cut tearing (not injected) only on the Pi (item 7). Tell Leen: a sensor must send within 5 s of starting. install.sh does not install rtlogcat. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.
+
+
+## 2026-12-07 (Soak report script)
+
+### STATE
+tools/soak_report.py summarizes the logs after the 48-hour soak. make test, make asan CC=clang, make memcheck, and make test CC="gcc -m32" all pass (test_log 10492 checks, test_hub 30/30, test_supervisor 22/22, test_deploy 6/6, test_logcat 15/15, test_soak_report 17/17; memcheck does not run test_deploy or test_soak_report, which has no C code of its own).
+
+### DID
+tools/soak_report.py (Python 3 standard library, read-only, not part of the running product): runs rtlogcat -v -a on roomtrace.log and supervisor.log and reads only the records rtlogcat lists as valid, at its offsets. Sections: INTEGRITY, SPAN, HEALTH RECORDS (counts, typical and longest interval, flagged over an hour), MEMORY (RSS per process from supervisor heartbeats; steady rise within one pid flagged as a possible leak), RESTARTS AND FAULTS (timeline and totals), MISSING READINGS (expected from the header's cadence vs received, coverage, gaps over 1.5 periods, lost messages, status counts), FINDINGS. --csv DIR writes supervisor_health, hub_health, memory, gaps and events CSVs for plots. Exit 0 report written, 2 error. tests/test_soak_report.py (in make test): a generated 48-hour soak in the real record format (checked valid by rtlogcat first, 224,095 hub records over 4 rotated files) with faults at known times: bme280 killed at hour 20, veml7700 unplugged 10 min at hour 30, hub crash at hour 40, 2 lost messages at hour 45, the hub's hour-10 health record missing, bme280 RSS rising 20 kB/h. The report must give exactly: 603 light and 1 per bme280 measurement missing, each gap where it was made, both kills, the hub restart and recovery, the leak, the late record, the four findings and nothing else, the CSV rows; logs unchanged. Also a corrupted byte (reported, rest analyzed), error exits, and a short real run (supervisor, hub, fake sensors, health every 1 s, a sensor killed) whose report matches the real log. deploy/README.md: how Leen runs it after the soak. Makefile: test runs it.
+
+### DECIDED
+Python for an offline report tool (Pi OS has Python 3; C17 stays the rule for the product). Validity comes from rtlogcat, so the script never re-implements the CRC rules. Leen runs it on a copy of the logs after stopping the service.
+
+### LEARNED
+The 48-hour report takes 2.5 s. A first threshold of 2 periods missed a single missed bme280 sample (a 20 s gap); now 1.5. My damaged-log test first corrupted the original folder instead of the copy (after its read-only check had passed); fixed. Mutation-checked: gap threshold 2x, only the active file read, no leak flag, expected count off by one, no hourly check, integrity ignored: all caught.
+
+### NEXT FIRST STEP
+Review docs/edgar/PROMPTLOG.md and REFLECTION.md (drafted, not committed), then items 6-7 on the Pi.
+
+### OPEN
+tools/ is not in CLAUDE.md's ownership map (shared file; add with Leen). Tell Leen: a sensor must send within 5 s of starting. install.sh does not install rtlogcat. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.
