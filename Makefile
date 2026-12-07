@@ -43,13 +43,44 @@ $(CLIMATE_BIN): src/rt_climate.c src/bme280.c src/bme280.h $(SENSOR_COMMON) $(SE
 	@mkdir -p build
 	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE src/rt_climate.c src/bme280.c $(SENSOR_COMMON) -o $@ -lm
 
-test: all
+# Sensor tests: mock_i2c.c takes the place of i2c.c, so no hardware is needed.
+SENSOR_TESTS := build/test_sensor_units build/test_sensor_drivers build/test_sensor_core
+MOCK_LIGHT := build/mock_veml7700
+MOCK_CLIMATE := build/mock_bme280
+SENSOR_CFLAGS = $(CFLAGS) -D_DEFAULT_SOURCE -Isrc
+MOCKABLE := src/util.c src/loop.c src/sender.c src/health.c
+
+build/test_sensor_units: tests/test_sensor_units.c src/bme280.c src/i2c.c src/util.c src/bme280.h $(SENSOR_HDRS)
+	@mkdir -p build
+	$(CC) $(SENSOR_CFLAGS) tests/test_sensor_units.c src/bme280.c src/i2c.c src/util.c -o $@ -lm
+
+build/test_sensor_drivers: tests/test_sensor_drivers.c tests/mock_i2c.c tests/mock_i2c.h src/bme280.c src/veml7700.c src/util.c $(SENSOR_HDRS)
+	@mkdir -p build
+	$(CC) $(SENSOR_CFLAGS) tests/test_sensor_drivers.c tests/mock_i2c.c src/bme280.c src/veml7700.c src/util.c -o $@ -lm
+
+build/test_sensor_core: tests/test_sensor_core.c $(MOCKABLE) $(SENSOR_HDRS)
+	@mkdir -p build
+	$(CC) $(SENSOR_CFLAGS) tests/test_sensor_core.c $(MOCKABLE) -o $@ -lm
+
+$(MOCK_LIGHT): src/rt_light.c src/veml7700.c tests/mock_i2c.c tests/mock_sensors.c $(MOCKABLE) $(SENSOR_HDRS)
+	@mkdir -p build
+	$(CC) $(SENSOR_CFLAGS) src/rt_light.c src/veml7700.c tests/mock_i2c.c tests/mock_sensors.c $(MOCKABLE) -o $@ -lm
+
+$(MOCK_CLIMATE): src/rt_climate.c src/bme280.c tests/mock_i2c.c tests/mock_sensors.c $(MOCKABLE) $(SENSOR_HDRS)
+	@mkdir -p build
+	$(CC) $(SENSOR_CFLAGS) src/rt_climate.c src/bme280.c tests/mock_i2c.c tests/mock_sensors.c $(MOCKABLE) -o $@ -lm
+
+test: all $(SENSOR_TESTS) $(MOCK_LIGHT) $(MOCK_CLIMATE)
 	$(LOG_TEST)
 	bash tests/test_hub.sh $(HUB_BIN) $(FAKE_BIN)
 	bash tests/test_supervisor.sh $(SUP_BIN) $(HUB_BIN) $(FAKE_BIN)
 	bash tests/test_deploy.sh $(SUP_BIN) $(HUB_BIN) $(FAKE_BIN)
 	bash tests/test_logcat.sh $(LOGCAT_BIN) $(HUB_BIN) $(FAKE_BIN)
 	python3 tests/test_soak_report.py $(LOGCAT_BIN) $(SUP_BIN) $(HUB_BIN) $(FAKE_BIN)
+	build/test_sensor_units
+	build/test_sensor_drivers
+	build/test_sensor_core
+	bash tests/test_sensors.sh $(HUB_BIN) $(MOCK_LIGHT) $(MOCK_CLIMATE)
 
 # Sanitizer findings exit 97/98 so they can never look like a passing exit 0 or 1.
 asan: CFLAGS += -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
@@ -58,7 +89,10 @@ asan: export UBSAN_OPTIONS := exitcode=97
 asan: clean test
 
 # Rebuilds first so valgrind never runs an ASan build.
-memcheck: clean all
+memcheck: clean all $(SENSOR_TESTS)
+	for t in $(SENSOR_TESTS); do \
+	  valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=99 $$t || exit 1; \
+	done
 	valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=99 $(LOG_TEST)
 	HUB_WRAP="valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=99" \
 	  bash tests/test_hub.sh $(HUB_BIN) $(FAKE_BIN)
