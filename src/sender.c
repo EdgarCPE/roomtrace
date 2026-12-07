@@ -32,7 +32,7 @@ static void jb_add(struct jbuf *b, const char *fmt, ...)
     b->len += (size_t)n;
 }
 
-static void jb_head(const struct sender *s, struct jbuf *b, const char *measurement,
+static void jb_head(const struct sender *s, struct jbuf *b, const char *type,
                     uint64_t seq, const struct timespec *ts)
 {
     struct timespec now;
@@ -46,8 +46,8 @@ static void jb_head(const struct sender *s, struct jbuf *b, const char *measurem
 
     b->len = 0;
     b->overflow = false;
-    jb_add(b, "{\"sensor\":\"%s\",\"measurement\":\"%s\",\"seq\":%llu,\"timestamp\":\"%s\"",
-           s->sensor, measurement, (unsigned long long)seq, when);
+    jb_add(b, "{\"type\":\"%s\",\"sensor\":\"%s\",\"seq\":%llu,\"timestamp\":\"%s\"",
+       type, s->sensor, (unsigned long long)seq, when);
 }
 
 static void jb_tail(struct jbuf *b)
@@ -168,16 +168,16 @@ int sender_reading(struct sender *s, uint64_t seq, const struct timespec *ts,
                    const char *measurement, double value, int decimals,
                    const char *unit, long raw, const char *flag)
 {
+    (void)raw;
+    (void)flag;
+
     if (!isfinite(value))
-        return -EINVAL;   /* NaN or inf would not be valid JSON */
+        return -EINVAL;
 
     struct jbuf b;
-    jb_head(s, &b, measurement, seq, ts);
-    jb_add(&b, ",\"value\":%.*f,\"unit\":\"%s\"", decimals, value, unit);
-    if (raw >= 0)
-        jb_add(&b, ",\"raw\":%ld", raw);
-    if (flag)
-        jb_add(&b, ",\"flag\":\"%s\"", flag);
+    jb_head(s, &b, "reading", seq, ts);
+    jb_add(&b, ",\"measurement\":\"%s\",\"value\":%.*f,\"unit\":\"%s\"",
+           measurement, decimals, value, unit);
     jb_tail(&b);
     return enqueue(s, &b);
 }
@@ -186,7 +186,7 @@ int sender_status(struct sender *s, uint64_t seq, const char *status, const char
 {
     struct jbuf b;
     jb_head(s, &b, "status", seq, NULL);
-    jb_add(&b, ",\"value\":\"%s\"", status);
+    jb_add(&b, ",\"state\":\"%s\"", status);
     if (detail)
         jb_add(&b, ",\"detail\":\"%s\"", detail);
     jb_tail(&b);
@@ -202,7 +202,6 @@ int sender_heartbeat(struct sender *s, uint64_t seq)
 
     struct jbuf b;
     jb_head(s, &b, "heartbeat", seq, NULL);
-    jb_add(&b, ",\"pid\":%ld", (long)getpid());
     jb_tail(&b);
     r = try_send(s, b.buf, b.len);
     if (r < 0)
