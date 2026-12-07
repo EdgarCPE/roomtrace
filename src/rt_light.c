@@ -40,7 +40,7 @@ int main(int argc, char **argv)
         return 1;
 
     struct sender tx;
-    int r = sender_init(&tx, o.hub_path, "VEML7700", o.buffer ? o.buffer : RING_CAP);
+    int r = sender_init(&tx, o.hub_path, "veml7700", o.buffer ? o.buffer : RING_CAP);
     if (r < 0) {
         rt_log("cannot set up hub socket %s: %s", o.hub_path, strerror(-r));
         return 1;
