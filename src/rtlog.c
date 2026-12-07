@@ -25,6 +25,20 @@
  *     then cut off, and the cut is fsynced before new records are written.
  *   - The directory is fsynced after open (and after creating the .tail
  *     file) so a newly created file survives a power cut.
+ *
+ * Rotation (retention), when a record would take the file past max_bytes:
+ *   1. fsync the active file, so everything in it is durable;
+ *   2. delete <path>.<keep> (the oldest), rename <path>.<k> to <path>.<k+1>
+ *      for k = keep-1 .. 1 (a missing one is skipped), rename <path> to
+ *      <path>.1;
+ *   3. create a new, empty <path>, and fsync the directory;
+ *   then the record goes into the new file. Each rename is atomic, so a
+ *   crash at any point leaves every record in exactly one file. seq
+ *   continues across files: the first record of a file may have any seq,
+ *   and if <path> is empty or missing on open (a crash after step 2),
+ *   seq continues from the last valid record of <path>.1. Records are only
+ *   ever removed by deleting the oldest file. Only <path> is checked on
+ *   open, so startup time is bounded by max_bytes.
  */
 
 #include <errno.h>
@@ -157,11 +171,13 @@ static int get_decimal(FILE *f, int max_digits, unsigned long long *out)
 
 /*
  * Read the record at the current position into payload. REC_OK if it is
- * complete, its CRC matches and its seq is want_seq; REC_BAD if not (or at
- * end of file); REC_IOERR on a read error.
+ * complete, its CRC matches and its seq is *seq (any seq if any_seq); then
+ * *seq is set to its seq and, if len_out is not NULL, *len_out to its
+ * payload length. REC_BAD if not (or at end of file); REC_IOERR on a read
+ * error.
  */
-static int read_record(FILE *f, unsigned long long want_seq,
-                       char payload[RT_LOG_PAYLOAD_MAX])
+static int read_record(FILE *f, unsigned long long *want_seq, int any_seq,
+                       char payload[RT_LOG_PAYLOAD_MAX], size_t *len_out)
 {
     static const char magic[] = "RT1 ";
     char prefix[PREFIX_MAX];
@@ -193,7 +209,7 @@ static int read_record(FILE *f, unsigned long long want_seq,
         return r;
     if ((r = get_decimal(f, 4, &len)) != REC_OK)
         return r;
-    if (seq != want_seq || len > RT_LOG_PAYLOAD_MAX)
+    if ((!any_seq && seq != *want_seq) || len > RT_LOG_PAYLOAD_MAX)
         return REC_BAD;
     if (len > 0 && fread(payload, 1, len, f) != len)
         return ferror(f) ? REC_IOERR : REC_BAD;
@@ -207,7 +223,64 @@ static int read_record(FILE *f, unsigned long long want_seq,
     if (n < 0 || (size_t)n >= sizeof prefix)
         return REC_BAD;
     crc = rt_crc32(rt_crc32(0, prefix, (size_t)n), payload, len);
-    return crc == want_crc ? REC_OK : REC_BAD;
+    if (crc != want_crc)
+        return REC_BAD;
+    *want_seq = seq;
+    if (len_out != NULL)
+        *len_out = (size_t)len;
+    return REC_OK;
+}
+
+int rt_log_read_record(FILE *f, unsigned long long *seq, char payload[RT_LOG_PAYLOAD_MAX],
+                       size_t *len)
+{
+    int r = read_record(f, seq, 1, payload, len);
+
+    return r == REC_OK ? 1 : r == REC_BAD ? 0 : -1;
+}
+
+/* "<path>.<n>" into out. 0, or -1 if too long. */
+static int numbered(char out[PATH_BUF], const char *path, int n)
+{
+    int k = snprintf(out, PATH_BUF, "%s.%d", path, n);
+
+    if (k < 0 || k >= PATH_BUF) {
+        fprintf(stderr, "log: path too long: %s\n", path);
+        return -1;
+    }
+    return 0;
+}
+
+/*
+ * The seq of the last valid record of file name, via *last. 1 if found, 0
+ * if the file is missing or has no valid record, -1 on error (reported).
+ */
+static int last_seq(const char *name, unsigned long long *last)
+{
+    char payload[RT_LOG_PAYLOAD_MAX];
+    unsigned long long seq = 0;
+    int r, found = 0, any = 1;
+    FILE *f = fopen(name, "r");
+
+    if (f == NULL) {
+        if (errno == ENOENT)
+            return 0;
+        report("cannot open", name);
+        return -1;
+    }
+    while ((r = read_record(f, &seq, any, payload, NULL)) == REC_OK) {
+        *last = seq;
+        found = 1;
+        any = 0;
+        seq++;
+    }
+    if (r == REC_IOERR)
+        report("cannot read", name);
+    if (fclose(f) == EOF) {
+        report("cannot close", name);
+        r = REC_IOERR;
+    }
+    return r == REC_IOERR ? -1 : found;
 }
 
 /* Append bytes [from, to) of f to <path>.tail and fsync it. 0 or -1. */
@@ -263,15 +336,30 @@ done:
     return rc;
 }
 
-int rt_log_open(struct rt_log *log, const char *path, struct rt_log_recovery *rec)
+int rt_log_open(struct rt_log *log, const char *path, off_t max_bytes, int keep,
+                struct rt_log_recovery *rec)
 {
-    char payload[RT_LOG_PAYLOAD_MAX];
+    char payload[RT_LOG_PAYLOAD_MAX], prev[PATH_BUF];
+    unsigned long long seq = 0;
     off_t good = 0, end;
     FILE *f;
-    int r;
+    int r, any = 1;
 
     memset(log, 0, sizeof *log);
     memset(rec, 0, sizeof *rec);
+    log->fd = -1;
+    if (max_bytes != 0 &&
+        (max_bytes < RT_LOG_MAX_BYTES_MIN || keep < 1 || keep > RT_LOG_KEEP_MAX)) {
+        fprintf(stderr, "log: %s: rotation wants max_bytes >= %d and keep 1..%d\n", path,
+                RT_LOG_MAX_BYTES_MIN, RT_LOG_KEEP_MAX);
+        return -1;
+    }
+    if (strlen(path) + 8 >= PATH_BUF) { /* room for ".<keep>" and ".tail" */
+        fprintf(stderr, "log: path too long: %s\n", path);
+        return -1;
+    }
+    log->max_bytes = max_bytes;
+    log->keep = keep;
     log->path = path;
     log->fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
     if (log->fd == -1) {
@@ -286,8 +374,10 @@ int rt_log_open(struct rt_log *log, const char *path, struct rt_log_recovery *re
         report("cannot open for reading", path);
         goto fail;
     }
-    while ((r = read_record(f, rec->records, payload)) == REC_OK) {
+    while ((r = read_record(f, &seq, any, payload, NULL)) == REC_OK) {
         rec->records++;
+        any = 0;
+        seq++; /* the next record's seq */
         good = ftello(f);
         if (good == -1) {
             report("cannot get position in", path);
@@ -320,7 +410,21 @@ int rt_log_open(struct rt_log *log, const char *path, struct rt_log_recovery *re
         goto fail;
     }
     log->size = good;
-    log->next_seq = rec->records;
+    log->next_seq = seq;
+    if (rec->records == 0) {
+        /* Empty: new, or a crash came right after a rotation. Continue
+         * from the newest old file, if there is one. */
+        unsigned long long last;
+        int found;
+
+        if (numbered(prev, path, 1) == -1)
+            goto fail;
+        found = last_seq(prev, &last);
+        if (found == -1)
+            goto fail;
+        if (found)
+            log->next_seq = last + 1;
+    }
     return 0;
 
 fail_f:
@@ -331,6 +435,59 @@ fail:
         report("cannot close", path);
     log->fd = -1;
     return -1;
+}
+
+/*
+ * Rotate (see the top of this file). 0 on success. -1 if nothing that
+ * matters changed (the active file is still open and in place). -2 if the
+ * log cannot be used safely any more.
+ */
+static int rotate(struct rt_log *log)
+{
+    char from[PATH_BUF], to[PATH_BUF];
+    int fd;
+
+    if (fsync(log->fd) == -1) {
+        report("cannot fsync before rotating", log->path);
+        return -2;
+    }
+    log->dirty = 0;
+    log->syncs++;
+    if (numbered(to, log->path, log->keep) == -1)
+        return -1;
+    if (unlink(to) == -1 && errno != ENOENT) {
+        report("cannot delete oldest log", to);
+        return -1;
+    }
+    for (int k = log->keep - 1; k >= 1; k--) {
+        if (numbered(from, log->path, k) == -1 || numbered(to, log->path, k + 1) == -1)
+            return -1;
+        if (rename(from, to) == -1 && errno != ENOENT) {
+            report("cannot rename old log", from);
+            return -1;
+        }
+    }
+    if (numbered(to, log->path, 1) == -1)
+        return -1;
+    if (rename(log->path, to) == -1) {
+        report("cannot rotate", log->path);
+        return -1;
+    }
+    /* From here the old file is <path>.1; there is no going back. */
+    if (close(log->fd) == -1)
+        report("cannot close rotated", to);
+    log->fd = -1;
+    fd = open(log->path, O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd == -1) {
+        report("cannot create new", log->path);
+        return -2;
+    }
+    log->fd = fd;
+    log->size = 0;
+    if (sync_parent_dir(log->path) == -1)
+        return -2;
+    log->rotations++;
+    return 0;
 }
 
 int rt_log_append(struct rt_log *log, const char *payload, size_t len)
@@ -360,6 +517,18 @@ int rt_log_append(struct rt_log *log, const char *payload, size_t len)
     }
     memcpy(record + h, payload, len);
     record[(size_t)h + len] = '\n';
+
+    if (log->max_bytes > 0 && log->size > 0 &&
+        log->size + (off_t)((size_t)h + len + 1) > log->max_bytes) {
+        int r = rotate(log);
+
+        if (r == -2) {
+            log->write_errors++;
+            return -2;
+        }
+        if (r == -1)
+            log->rotate_errors++; /* keep writing to the current file */
+    }
 
     if (write_all(log->fd, record, (size_t)h + len + 1) == -1) {
         report("cannot append to", log->path);
@@ -393,8 +562,11 @@ int rt_log_sync(struct rt_log *log)
 
 int rt_log_close(struct rt_log *log)
 {
-    int rc = rt_log_sync(log);
+    int rc;
 
+    if (log->fd == -1) /* lost in a failed rotation */
+        return -1;
+    rc = rt_log_sync(log);
     if (close(log->fd) == -1) {
         report("cannot close", log->path);
         rc = -1;

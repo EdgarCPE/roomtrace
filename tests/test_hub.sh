@@ -56,11 +56,12 @@ wait_readings() {
     return 1
 }
 
-# Start a hub on $SOCK; returns once it reports it is listening.
+# Start a hub on $SOCK, logging to $LOG, with any extra arguments given;
+# returns once it reports it is listening.
 start_hub() {
     rm -f "$OUT"
     set_log_base
-    $WRAP "$HUB" "$SOCK" "$LOG" >"$OUT" 2>&1 &
+    $WRAP "$HUB" "$SOCK" "$LOG" "$@" >"$OUT" 2>&1 &
     HUB_PID=$!
     for _ in $(seq 1 "$LIMIT"); do
         grep -q 'hub: listening' "$OUT" 2>/dev/null && return 0
@@ -387,7 +388,8 @@ fi
 
 # 12. A sensor sending every second is not flagged; once it goes quiet it is
 #     flagged missing after RT_HEARTBEAT_TIMEOUT_MS (5 s), and back when it
-#     returns. A sensor never heard from is not flagged.
+#     returns. veml7700, never heard from, is flagged once, as never seen,
+#     no sooner than the 10 s startup grace.
 if start_hub; then
     "$FAKE" "$SOCK" 7 1000 >/dev/null # 7 readings, 1 s apart, seq 0..6
     early_missing=$(grep -c 'missing' "$OUT")
@@ -397,14 +399,19 @@ if start_hub; then
     LIMIT=$SAVED_LIMIT
     "$FAKE" "$SOCK" 1 0 "$(heartbeat 7 bme280 "$TS")" >/dev/null
     wait_for 'hub: bme280 back after' 1
+    wait_for 'hub: veml7700 missing' 1
     stop_hub
     quiet=$(sed -n 's/^hub: bme280 missing: nothing heard for \([0-9]*\) ms$/\1/p' "$OUT")
+    never=$(sed -n 's/^hub: veml7700 missing: nothing heard since the hub started (\([0-9]*\) ms)$/\1/p' "$OUT")
     if [ "$early_missing" = 0 ] && [ -n "$quiet" ] && [ "$quiet" -ge 5000 ] &&
-       grep -q 'hub: bme280 back after' "$OUT" && ! grep -q 'veml7700' "$OUT" &&
+       grep -q 'hub: bme280 back after' "$OUT" &&
+       [ "$(grep -c 'veml7700' "$OUT")" = 1 ] && [ -n "$never" ] && [ "$never" -ge 10000 ] &&
+       tail -n +$((LOG_BASE + 1)) "$LOG" | grep -q '"event":"sensor_missing","sensor":"veml7700","quiet_ms":[0-9]*,"seen":false' &&
+       tail -n +$((LOG_BASE + 1)) "$LOG" | grep -q '"event":"sensor_missing","sensor":"bme280","quiet_ms":[0-9]*,"seen":true' &&
        grep -q 'received=8 rejected=0 heartbeats=1 lost=0$' "$OUT" && [ "$HUB_STATUS" = 0 ]; then
         ok "quiet sensor flagged missing after 5 s, then back"
     else
-        bad "missing and back (exit=$HUB_STATUS, early=$early_missing, quiet=$quiet)"
+        bad "missing and back (exit=$HUB_STATUS, early=$early_missing, quiet=$quiet, never-seen=$never)"
     fi
 else
     bad "hub did not start"
@@ -692,6 +699,234 @@ if start_hub; then
 else
     bad "hub did not start"
 fi
+
+# 28. Sensors never heard from: nothing reported during the 10 s startup
+#     grace (not even at 5 s, the timeout for a sensor already heard from);
+#     then each is reported missing exactly once, logged with "seen":false,
+#     and sent to the watchdog; one that finally speaks is reported back.
+#     The hourly record shows the silent one as missing and never seen.
+WD=$TMP/wd28.out
+rm -f "$OUT" "$WD"
+set_log_base
+RT_WATCHDOG_FD=3 $WRAP "$HUB" "$SOCK" "$LOG" 1 3>"$WD" >"$OUT" 2>&1 &
+HUB_PID=$!
+if wait_for 'hub: listening' 1; then
+    start=$(date +%s%N)
+    sleep 6
+    early=$(grep -c 'missing' "$OUT")
+    SAVED_LIMIT=$LIMIT
+    LIMIT=$((LIMIT + 80))
+    wait_for 'hub: veml7700 missing' 1
+    wait_for 'hub: bme280 missing' 1
+    LIMIT=$SAVED_LIMIT
+    "$FAKE" "$SOCK" 1 0 "$(status 0 veml7700 "$TS" ok "")" >/dev/null
+    wait_for 'hub: veml7700 back after' 1
+    hbs=$(grep -c 'hub: heartbeat' "$OUT")
+    wait_for 'hub: heartbeat' $((hbs + 2))
+    stop_hub
+    bme=$(sed -n 's/^hub: bme280 missing: nothing heard since the hub started (\([0-9]*\) ms)$/\1/p' "$OUT")
+    veml=$(sed -n 's/^hub: veml7700 missing: nothing heard since the hub started (\([0-9]*\) ms)$/\1/p' "$OUT")
+    others=$(grep -vx 'alive' "$WD" | sort | tr '\n' '|')
+    new=$(tail -n +$((LOG_BASE + 1)) "$LOG")
+    last_hb=$(grep '"event":"hub_heartbeat"' <<<"$new" | tail -n 1)
+    if [ "$early" = 0 ] && [ -n "$bme" ] && [ "$bme" -ge 10000 ] && [ -n "$veml" ] && [ "$veml" -ge 10000 ] &&
+       [ "$(grep -c 'missing' "$OUT")" = 2 ] &&
+       [ "$others" = "back veml7700|missing bme280|missing veml7700|" ] &&
+       [ "$(grep -c '"event":"sensor_missing",.*"seen":false' <<<"$new")" = 2 ] &&
+       grep -q '"event":"sensor_back","sensor":"veml7700"' <<<"$new" &&
+       grep -q '{"sensor":"bme280","seen":false,"missing":true,"quiet_ms":null}' <<<"$last_hb" &&
+       grep -q '{"sensor":"veml7700","seen":true,"missing":false,"quiet_ms":[0-9]*}' <<<"$last_hb" &&
+       [ "$HUB_STATUS" = 0 ]; then
+        ok "never-heard sensors reported once after the 10 s grace, then back"
+    else
+        bad "never-heard sensors (exit=$HUB_STATUS early=$early bme=$bme veml=$veml watchdog=$others)"
+        grep -E 'sensor_missing|sensor_back|hub_heartbeat' <<<"$new" | tail -n 4
+    fi
+else
+    bad "hub did not start"
+fi
+
+# 29. NUL bytes: every datagram with a NUL anywhere is rejected for that
+#     reason, including a complete valid reading with a NUL and junk (or a
+#     second reading) after it, which a C-string parse would accept. They
+#     are sent between valid readings (seq 0..8) and carry seqs that would
+#     look like a gap or a restart if they were tracked: every valid reading
+#     is logged once, in order, with no lost or restarted events; no NUL
+#     reaches the log or the output; the hub keeps running and exits 0.
+NULDIR=$TMP/nul
+mkdir -p "$NULDIR"
+nul_case() { # name, then printf format and args; writes $NULDIR/<name>
+    local name=$1
+    shift
+    # shellcheck disable=SC2059 # the format is the point
+    printf "$@" >"$NULDIR/$name"
+}
+HB5=$(heartbeat 5 bme280 "$TS") # reading + NUL + heartbeat fits in RT_MSG_MAX
+nul_case end        '%s\000' "$(reading 1 bme280 temperature "$TS" 21.5 C)"
+nul_case junk_after '%s\000garbage' "$(reading 2 bme280 temperature "$TS" 21.5 C)"
+nul_case smuggled   '%s\000%s' "$(reading 3 bme280 temperature "$TS" 21.5 C)" "$HB5"
+nul_case start      '\000%s' "$(reading 4 bme280 temperature "$TS" 21.5 C)"
+nul_case in_string  '%s' "$(reading 100 bme280 temperature "$TS" 21.5 C)"
+nul_case in_number  '%s' "$(reading 0 bme280 temperature "$TS" 21.5 C)"
+# NUL inside the sensor name and inside the value (same lengths, byte replaced).
+sed -i 's/"bme280"/"bme\x00280"/' "$NULDIR/in_string"
+sed -i 's/"value":21.5/"value":21\x00.5/' "$NULDIR/in_number"
+nul_case one        '\000'
+head -c 256 /dev/zero >"$NULDIR/all_256" # RT_MSG_MAX NULs
+CASES="end junk_after smuggled start in_string in_number one all_256"
+ncases=0
+for c in $CASES; do
+    ncases=$((ncases + 1))
+    [ "$(tr -cd '\000' <"$NULDIR/$c" | wc -c)" -ge 1 ] || bad "setup: $c has no NUL byte"
+    # Within RT_MSG_MAX, so the NUL check is what rejects it, not the size.
+    [ "$(stat -c %s "$NULDIR/$c")" -le 256 ] || bad "setup: $c is over 256 bytes"
+done
+if start_hub; then
+    seq_v=0
+    "$FAKE" "$SOCK" 1 0 "$(reading $seq_v bme280 temperature "$TS" 21.5 C)" >/dev/null
+    for c in $CASES; do
+        "$FAKE" "$SOCK" 1 0 "@file:$NULDIR/$c" >"$TMP/fake.out"
+        grep -q 'sent=1 failed=0' "$TMP/fake.out" || bad "setup: $c not sent"
+        seq_v=$((seq_v + 1))
+        "$FAKE" "$SOCK" 1 0 "$(reading $seq_v bme280 temperature "$TS" 21.5 C)" >/dev/null
+    done
+    wait_readings $((seq_v + 1))
+    stop_hub
+    new=$(tail -n +$((LOG_BASE + 1)) "$LOG")
+    logged=$(sed -n 's/.*"msg":{"type":"reading","seq":\([0-9]*\),.*/\1/p' <<<"$new" | tr '\n' ' ')
+    want=$(seq 0 "$seq_v" | tr '\n' ' ')
+    nuls_log=$(tail -n +$((LOG_BASE + 1)) "$LOG" | tr -cd '\000' | wc -c)
+    nuls_out=$(tr -cd '\000' <"$OUT" | wc -c)
+    rejects=$(grep -c '^hub: reject invalid message (contains a NUL byte)' "$OUT")
+    if [ "$HUB_STATUS" = 0 ] && [ "$logged" = "$want" ] && [ "$rejects" = "$ncases" ] &&
+       [ "$(grep -c '^hub: reject' "$OUT")" = "$ncases" ] &&
+       grep -q "received=$((seq_v + 1)) rejected=$ncases heartbeats=0 lost=0\$" "$OUT" &&
+       ! grep -qE 'messages_lost|sensor_restarted' <<<"$new" &&
+       ! grep -qE 'lost [0-9]+ message|seq reset' "$OUT" &&
+       [ "$nuls_log" = 0 ] && [ "$nuls_out" = 0 ]; then
+        ok "NUL bytes: all $ncases cases rejected; readings 0-$seq_v logged in order, untouched"
+    else
+        bad "NUL bytes (exit=$HUB_STATUS logged=[$logged] rejects=$rejects NULs in log=$nuls_log output=$nuls_out)"
+    fi
+else
+    bad "hub did not start"
+fi
+
+# Rotation tests use their own log directory and a 4 KB limit.
+MAIN_LOG=$LOG
+mkdir -p "$TMP/rot"
+LOG=$TMP/rot/roomtrace.log
+ROT_MAX=4096
+
+# Every log file, oldest first: <log>.N ... <log>.1, then <log>.
+all_logs() {
+    local k
+    for k in $(seq 99 -1 1); do
+        [ -e "$LOG.$k" ] && cat "$LOG.$k"
+    done
+    cat "$LOG"
+}
+
+# "" if the records in all_logs have consecutive log seqs and every file is
+# within ROT_MAX bytes; otherwise what is wrong.
+rot_problems() {
+    local f
+    for f in "$LOG" "$LOG".[0-9]*; do
+        [ -e "$f" ] && [ "$(stat -c %s "$f")" -gt "$ROT_MAX" ] && echo "big:$f"
+    done
+    all_logs | awk '$1 != "RT1" { print "bad-line:" NR; next }
+                    NR > 1 && $3 != prev + 1 { print "seq:" prev "->" $3 }
+                    { prev = $3 }'
+}
+
+# The sensor seqs of all readings, in log order, on one line.
+reading_seqs() {
+    all_logs | sed -n 's/.*"msg":{"type":"reading","seq":\([0-9]*\),.*/\1/p' | tr '\n' ' '
+}
+
+# 25. Rotation loses no reading: with room to keep every file, all 300
+#     readings are in the files in order, log seqs run unbroken across
+#     files, no file passes the limit, each rotation is printed and counted
+#     in the hub_heartbeat. A kill -9 right after rotations and a restart
+#     continue the log seq.
+# The sender is paced (5 ms) so the socket queue never fills while the hub
+# fsyncs a rotation: a sender that fills it drops datagrams (it never
+# blocks), which is the sensor side, not the log, losing them.
+if start_hub 1 4 50; then
+    sent=$("$FAKE" "$SOCK" 300 5)
+    wait_readings 300
+    wait_for 'hub: heartbeat' 1
+    stop_hub
+    files=$(ls "$LOG".[0-9]* 2>/dev/null | wc -l)
+    rotated=$(grep -c '^hub: log rotated: started a new' "$OUT")
+    want=$(seq 0 299 | tr '\n' ' ')
+    hb_rot=$(grep '"event":"hub_heartbeat"' "$LOG" | tail -n 1 | grep -o '"rotations":[0-9]*' | grep -o '[0-9]*$')
+    if [ "$HUB_STATUS" = 0 ] && [ "$sent" = "fake_sensor: sent=300 failed=0" ] &&
+       [ "$files" -ge 5 ] && [ "$rotated" = "$files" ] &&
+       [ "$(reading_seqs)" = "$want" ] && [ -z "$(rot_problems)" ] &&
+       [ -n "$hb_rot" ] && [ "$hb_rot" -ge 1 ] && [ "$hb_rot" -le "$rotated" ] &&
+       grep -q '"rotate_errors":0' "$LOG"; then
+        ok "rotation keeps all 300 readings in order across $files files"
+    else
+        bad "rotation lost or misordered readings (exit=$HUB_STATUS $sent files=$files rotated=$rotated hb_rotations=$hb_rot problems: $(rot_problems | head -5))"
+    fi
+    # Crash and restart: seq continues across the restart and the files.
+    last=$(all_logs | tail -n 1 | awk '{ print $3 }')
+    if start_hub 1 4 50; then
+        sent2=$("$FAKE" "$SOCK" 200 5)
+        wait_readings 200
+        kill -9 "$HUB_PID"; wait "$HUB_PID" 2>/dev/null; HUB_PID=
+        start_hub 1 4 50 && stop_hub
+        if [ -z "$(rot_problems)" ] && [ "$HUB_STATUS" = 0 ] &&
+           [ "$sent2" = "fake_sensor: sent=200 failed=0" ] &&
+           [ "$(all_logs | awk '{ print $3 }' | head -n 1)" = 0 ] &&
+           [ "$(all_logs | grep -c '"msg":{"type":"reading"')" = 500 ] &&
+           [ "$(all_logs | tail -n 1 | awk '{ print $3 }')" -gt "$last" ]; then
+            ok "kill -9 after rotations: restart continues the log seq, 500 readings kept"
+        else
+            bad "restart after rotations (exit=$HUB_STATUS problems: $(rot_problems | head -5))"
+        fi
+    else
+        bad "hub did not restart"
+    fi
+else
+    bad "hub did not start with rotation arguments"
+fi
+
+# 26. Retention: with keep 2, only <log>, <log>.1 and <log>.2 remain; the
+#     newest reading is kept, the oldest are gone, and what is kept is
+#     unbroken.
+rm -f "$LOG" "$LOG".*
+if start_hub 3600 4 2; then
+    "$FAKE" "$SOCK" 300 5 >/dev/null
+    wait_readings 300
+    stop_hub
+    seqs=$(reading_seqs)
+    if [ "$HUB_STATUS" = 0 ] && [ -e "$LOG.1" ] && [ -e "$LOG.2" ] && [ ! -e "$LOG.3" ] &&
+       [ "${seqs##* 299 }" = "" ] && [ "${seqs%% *}" -gt 0 ] && [ -z "$(rot_problems)" ] &&
+       [ "$(all_logs | wc -c)" -le $((3 * ROT_MAX)) ]; then
+        ok "keep 2: three files at most, newest readings kept (oldest kept: ${seqs%% *})"
+    else
+        bad "retention (exit=$HUB_STATUS files: $(ls "$TMP/rot" | tr '\n' ' ') problems: $(rot_problems | head -5))"
+    fi
+else
+    bad "hub did not start"
+fi
+
+# 27. Bad log_max_kb or log_keep: exit 1 before creating the socket.
+bad_rot=0
+for a in "0 30" "3 30" "abc 30" "1048577 30" "16 0" "16 -1" "16 1001" "16 x"; do
+    rm -f "$SOCK"
+    # shellcheck disable=SC2086
+    $WRAP "$HUB" "$SOCK" "$LOG" 3600 $a >"$OUT" 2>&1
+    [ $? = 1 ] && [ ! -e "$SOCK" ] && grep -qE 'log_max_kb must be|log_keep must be' "$OUT" || bad_rot=1
+done
+if [ "$bad_rot" = 0 ]; then
+    ok "bad log_max_kb or log_keep: exit 1"
+else
+    bad "bad rotation argument accepted ($a)"
+fi
+LOG=$MAIN_LOG
 
 echo "passed=$pass failed=$fail"
 [ "$fail" = 0 ]

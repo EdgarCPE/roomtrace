@@ -30,7 +30,13 @@
  * hub is hung: SIGKILL it (a hung process cannot be trusted to handle
  * SIGTERM) and the normal restart follows. On "missing <name>", SIGKILL the
  * child with that name if it has been up for at least
- * RT_HEARTBEAT_TIMEOUT_MS (else the report predates its last restart).
+ * RT_HEARTBEAT_TIMEOUT_MS. If it is younger, the report is kept, and the
+ * child is killed once it has been up that long, unless "back <name>"
+ * arrives first, the child exits, or the hub that sent the report goes
+ * away (a new hub never sends "back" for a sensor it never flagged). The
+ * hub reports each gap only once, so without this a sensor that starts
+ * late and never speaks would never be killed. A sensor must therefore
+ * send within RT_HEARTBEAT_TIMEOUT_MS of starting.
  * Sensor children must be named as the hub names them (bme280, veml7700).
  *
  * Usage: supervisor [-i seconds] [-w seconds] [-g seconds] <log_path>
@@ -84,6 +90,7 @@ struct child {
     struct timespec restart_at;   /* when to start it again, if not running */
     long long backoff_ms;         /* delay before the next restart */
     unsigned long starts;
+    int missing_pending;          /* reported missing while too young to kill */
 };
 
 static struct child children[MAX_CHILDREN];
@@ -267,6 +274,9 @@ static void close_wd(void)
         fprintf(stderr, "supervisor: cannot close watchdog pipe: %s\n", strerror(errno));
     wd_read = -1;
     wd_len = 0;
+    /* Reports from the hub that is going away no longer hold. */
+    for (size_t i = 0; i < nchildren; i++)
+        children[i].missing_pending = 0;
 }
 
 /*
@@ -365,6 +375,7 @@ static void start_child(struct child *c, const struct timespec *now)
     }
     c->pid = pid;
     c->started = *now;
+    c->missing_pending = 0; /* a report about an earlier process */
     c->starts++;
     if (c->starts > 1)
         total_restarts++;
@@ -517,6 +528,9 @@ static void watchdog_line(const char *line, const struct timespec *now)
         return;
     if (strncmp(line, "back ", 5) == 0) {
         printf("supervisor: watchdog: hub reports %s back\n", line + 5);
+        c = find_named(line + 5);
+        if (c != NULL)
+            c->missing_pending = 0;
         return;
     }
     if (strncmp(line, "missing ", 8) != 0) {
@@ -533,8 +547,10 @@ static void watchdog_line(const char *line, const struct timespec *now)
         return;
     }
     if (elapsed_ms(&c->started, now) < RT_HEARTBEAT_TIMEOUT_MS) {
-        printf("supervisor: watchdog: %s missing, but up only %lld ms; not killing\n",
-               c->name, elapsed_ms(&c->started, now));
+        printf("supervisor: watchdog: %s missing, but up only %lld ms; killing at %d ms "
+               "unless it is reported back\n", c->name, elapsed_ms(&c->started, now),
+               RT_HEARTBEAT_TIMEOUT_MS);
+        c->missing_pending = 1;
         return;
     }
     watchdog_kill(c, "missing", RT_HEARTBEAT_TIMEOUT_MS);
@@ -572,6 +588,25 @@ static void read_watchdog(const struct timespec *now)
         if (wd_len == sizeof wd_buf) {
             fprintf(stderr, "supervisor: watchdog: line too long from hub; dropped\n");
             wd_len = 0;
+        }
+    }
+}
+
+/* Kill each child reported missing while young, once it is old enough. */
+static void check_pending(const struct timespec *now)
+{
+    for (size_t i = 0; i < nchildren; i++) {
+        struct child *c = &children[i];
+
+        if (!c->missing_pending)
+            continue;
+        if (c->pid == 0) { /* exited since the report */
+            c->missing_pending = 0;
+            continue;
+        }
+        if (elapsed_ms(&c->started, now) >= RT_HEARTBEAT_TIMEOUT_MS) {
+            c->missing_pending = 0;
+            watchdog_kill(c, "missing", elapsed_ms(&c->started, now));
         }
     }
 }
@@ -762,7 +797,7 @@ int main(int argc, char *argv[])
         fprintf(stderr, "supervisor: cannot set line buffering\n");
         return 1;
     }
-    if (rt_log_open(&sup_log, argv[1], &rec) == -1)
+    if (rt_log_open(&sup_log, argv[1], RT_LOG_MAX_BYTES_DEFAULT, RT_LOG_KEEP_DEFAULT, &rec) == -1)
         return 1;
     self_pid = getpid();
     if (install_handlers(&run_mask) == -1) {
@@ -821,6 +856,7 @@ int main(int argc, char *argv[])
         if (elapsed_ms(&now, &next_heartbeat) < timeout)
             timeout = elapsed_ms(&now, &next_heartbeat);
         check_watchdog(&now);
+        check_pending(&now);
         if (!child_exited && !stop_requested) {
             int r = wait_for_event(timeout, 1);
 

@@ -8,7 +8,8 @@
  * counted.
  * Track each sensor's seq (report lost messages and restarts) and when it was
  * last heard from (report it missing after RT_HEARTBEAT_TIMEOUT_MS, and back
- * when it returns). Shut down cleanly on SIGTERM/SIGINT.
+ * when it returns). A sensor never heard from since the hub started is
+ * reported missing after STARTUP_GRACE_MS. Shut down cleanly on SIGTERM/SIGINT.
  *
  * Step 4: append readings, status messages and hub events (start, stop, log
  * recovery, sensor missing/back, lost messages, sensor restarts) to the
@@ -28,8 +29,12 @@
  * stall the hub (lines are dropped), and SIGPIPE is ignored, so a closed pipe
  * only turns the watchdog lines off.
  *
- * Usage: hub [socket_path [log_path [heartbeat_seconds]]]
- *        (defaults RT_SOCK_PATH, RT_LOG_DEFAULT_PATH, 3600)
+ * Log rotation (retention): the log is rotated before it passes log_max_kb,
+ * keeping log_keep old files (see rtlog.c); each rotation is printed, and
+ * counted in the heartbeat.
+ *
+ * Usage: hub [socket_path [log_path [heartbeat_seconds [log_max_kb [log_keep]]]]]
+ *        (defaults RT_SOCK_PATH, RT_LOG_DEFAULT_PATH, 3600, 16384, 30)
  * Exit codes: 0 clean shutdown, 1 startup failure, 2 runtime failure
  * (including a failed log fsync: after one, Linux may have dropped the
  * unsynced data, so the hub stops and recovers the log on restart).
@@ -139,13 +144,26 @@ struct message {
     char detail[RT_DETAIL_MAX + 1]; /* status only, may be empty */
 };
 
+/*
+ * A sensor never heard from is reported missing this long after the hub
+ * starts. Longer than RT_HEARTBEAT_TIMEOUT_MS as a margin: the supervisor
+ * ignores a "missing" report for a sensor up less than
+ * RT_HEARTBEAT_TIMEOUT_MS, and the hub reports each gap only once, so a
+ * report must not arrive before the sensor has been up that long. Sensors
+ * start with the hub, or later if a start failed and was retried; one that
+ * starts more than STARTUP_GRACE_MS - RT_HEARTBEAT_TIMEOUT_MS after the hub
+ * and never speaks is reported but not killed (DEVLOG, OPEN).
+ */
+#define STARTUP_GRACE_MS (2 * RT_HEARTBEAT_TIMEOUT_MS)
+
 /* Per-sensor tracking: sequence numbers and when it was last heard from. */
 static struct sensor {
     const char *name;
     int seen;                    /* a valid message has arrived */
     int missing;                 /* flagged, and nothing heard since */
     unsigned long long next_seq; /* seq expected next */
-    struct timespec last;        /* CLOCK_MONOTONIC time of last message */
+    struct timespec last;        /* CLOCK_MONOTONIC time of last message
+                                    (hub start until one arrives) */
 } sensors[] = {
     { .name = RT_SENSOR_BME280 },
     { .name = RT_SENSOR_VEML7700 },
@@ -430,8 +448,15 @@ static void log_record(const char *fmt, ...)
         return;
     }
     payload[h + n] = '}';
-    if (rt_log_append(&hub_log, payload, (size_t)h + (size_t)n + 1) == -2)
-        log_broken = 1;
+    {
+        unsigned long long before = hub_log.rotations;
+
+        if (rt_log_append(&hub_log, payload, (size_t)h + (size_t)n + 1) == -2)
+            log_broken = 1;
+        if (hub_log.rotations != before)
+            printf("hub: log rotated: started a new %s (rotation %llu)\n", hub_log.path,
+                   hub_log.rotations);
+    }
 }
 
 /* Track seq and last-heard time for a valid message; returns messages lost. */
@@ -472,21 +497,28 @@ static unsigned long long track(const struct message *msg, const struct timespec
     return lost;
 }
 
-/* Flag each sensor not heard from for RT_HEARTBEAT_TIMEOUT_MS (once per gap). */
+/*
+ * Flag each sensor not heard from for RT_HEARTBEAT_TIMEOUT_MS, or, if never
+ * heard from, for STARTUP_GRACE_MS since the hub started (once per gap).
+ */
 static void check_liveness(const struct timespec *now)
 {
     for (size_t i = 0; i < COUNT(sensors); i++) {
         struct sensor *s = &sensors[i];
         long long quiet;
 
-        if (!s->seen || s->missing)
+        if (s->missing)
             continue;
         quiet = elapsed_ms(&s->last, now);
-        if (quiet >= RT_HEARTBEAT_TIMEOUT_MS) {
+        if (quiet >= (s->seen ? RT_HEARTBEAT_TIMEOUT_MS : STARTUP_GRACE_MS)) {
             s->missing = 1;
-            printf("hub: %s missing: nothing heard for %lld ms\n", s->name, quiet);
-            log_record("\"event\":\"sensor_missing\",\"sensor\":\"%s\",\"quiet_ms\":%lld",
+            if (s->seen)
+                printf("hub: %s missing: nothing heard for %lld ms\n", s->name, quiet);
+            else
+                printf("hub: %s missing: nothing heard since the hub started (%lld ms)\n",
                        s->name, quiet);
+            log_record("\"event\":\"sensor_missing\",\"sensor\":\"%s\",\"quiet_ms\":%lld,"
+                       "\"seen\":%s", s->name, quiet, s->seen ? "true" : "false");
             {
                 char line[32];
 
@@ -532,9 +564,11 @@ static void log_heartbeat(const struct counts *k, const struct timespec *started
     printf("hub: heartbeat: received=%lu rss %s kB\n", k->received, rss);
     log_record("\"event\":\"hub_heartbeat\",\"uptime_s\":%lld,\"rss_kb\":%s,"
                "\"received\":%lu,\"rejected\":%lu,\"heartbeats\":%lu,\"lost\":%llu,"
-               "\"records\":%llu,\"syncs\":%llu,\"write_errors\":%llu,\"sensors\":[%s]",
+               "\"records\":%llu,\"syncs\":%llu,\"write_errors\":%llu,\"rotations\":%llu,"
+               "\"rotate_errors\":%llu,\"sensors\":[%s]",
                elapsed_ms(started, now) / 1000, rss, k->received, k->rejected, k->heartbeats,
-               k->lost, hub_log.appended, hub_log.syncs, hub_log.write_errors, list);
+               k->lost, hub_log.appended, hub_log.syncs, hub_log.write_errors,
+               hub_log.rotations, hub_log.rotate_errors, list);
 }
 
 static void on_signal(int sig)
@@ -639,15 +673,19 @@ int main(int argc, char *argv[])
     struct counts k = { 0 };
     int fd, status = 0;
 
-    if (argc > 4) {
-        fprintf(stderr, "usage: %s [socket_path [log_path [heartbeat_seconds]]]\n", argv[0]);
+    long long log_max = RT_LOG_MAX_BYTES_DEFAULT;
+    int log_keep = RT_LOG_KEEP_DEFAULT;
+
+    if (argc > 6) {
+        fprintf(stderr, "usage: %s [socket_path [log_path [heartbeat_seconds [log_max_kb "
+                "[log_keep]]]]]\n", argv[0]);
         return 1;
     }
     if (argc >= 2)
         path = argv[1];
     if (argc >= 3)
         log_path = argv[2];
-    if (argc == 4) {
+    if (argc >= 4) {
         char *end;
         long v;
 
@@ -658,6 +696,32 @@ int main(int argc, char *argv[])
             return 1;
         }
         interval_ms = v * 1000LL;
+    }
+    if (argc >= 5) {
+        char *end;
+        long v;
+
+        errno = 0;
+        v = strtol(argv[4], &end, 10);
+        if (errno != 0 || end == argv[4] || *end != '\0' || v < RT_LOG_MAX_BYTES_MIN / 1024 ||
+            v > 1048576) {
+            fprintf(stderr, "hub: log_max_kb must be %d to 1048576\n",
+                    RT_LOG_MAX_BYTES_MIN / 1024);
+            return 1;
+        }
+        log_max = v * 1024LL;
+    }
+    if (argc == 6) {
+        char *end;
+        long v;
+
+        errno = 0;
+        v = strtol(argv[5], &end, 10);
+        if (errno != 0 || end == argv[5] || *end != '\0' || v < 1 || v > RT_LOG_KEEP_MAX) {
+            fprintf(stderr, "hub: log_keep must be 1 to %d\n", RT_LOG_KEEP_MAX);
+            return 1;
+        }
+        log_keep = (int)v;
     }
     if (setvbuf(stdout, NULL, _IOLBF, 0) != 0) {
         fprintf(stderr, "hub: cannot set line buffering\n");
@@ -672,7 +736,7 @@ int main(int argc, char *argv[])
         return 1;
 
     /* Recover the log before accepting anything new. */
-    if (rt_log_open(&hub_log, log_path, &rec) == -1)
+    if (rt_log_open(&hub_log, log_path, (off_t)log_max, log_keep, &rec) == -1)
         return 1;
     printf("hub: log %s: %llu records\n", log_path, rec.records);
     if (rec.cut_bytes > 0)
@@ -685,6 +749,8 @@ int main(int argc, char *argv[])
         return 1;
     }
     last_sync = started;
+    for (size_t i = 0; i < COUNT(sensors); i++)
+        sensors[i].last = started; /* the startup grace counts from here */
     next_heartbeat = started;
     next_heartbeat.tv_sec += (time_t)(interval_ms / 1000);
     fd = open_socket(path);
