@@ -353,3 +353,24 @@ Review docs/edgar/PROMPTLOG.md and REFLECTION.md (drafted, not committed), then 
 
 ### OPEN
 tools/ is not in CLAUDE.md's ownership map (shared file; add with Leen). Tell Leen: a sensor must send within 5 s of starting. install.sh does not install rtlogcat. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.
+
+
+## 2026-12-07 (PROMPTLOG and REFLECTION)
+
+### STATE
+docs/edgar/PROMPTLOG.md (6 episodes written, 2 pending) and docs/edgar/REFLECTION.md (about one page) committed. Docs only; make test passes as before.
+
+### DID
+PROMPTLOG: revised plan (ISO timestamps, any field order, cJSON), rejected change (30 s heartbeats; labeled as a rejected plan, not a diff), the sanitizer exit-code gap, the installer that depended on the Pi, Claude's wrong grace reasoning and the late-start fix, interruptions and separate commits. Episodes 7 (hardware debugging loop) and 8 (review of Leen's code) are marked PENDING with what to capture. REFLECTION: most reliable when a test could prove it wrong; least reliable about things it couldn't see; hardware not tested yet; the i2c installer bug I caught; what I'd do differently.
+
+### DECIDED
+Every quoted prompt is word for word from transcripts/edgar/, and every claim was checked against the transcripts and the commits (order of events in Step 2, Claude starting the broken-copy checks on its own from Step 4, the deploy test's no-root case, the ARM header false alarm). Nothing claims hardware results or a review that hasn't happened.
+
+### LEARNED
+The first drafts had five inaccuracies (an action I never asked for, the wrong order of events in Step 2, "before any hub code" when a placeholder existed, "times" that weren't given, and motives I hadn't stated). Checking drafts against the transcript is worth doing before committing.
+
+### NEXT FIRST STEP
+Items 6-7 on the Pi with Leen; then write episode 7 from the real output.
+
+### OPEN
+Episode 8 when Leen's sensors/ code is in the repo. PROMPTLOG still has no true rejected diff: add one if it happens. REFLECTION's hardware section to update after items 6-7. tools/ not in CLAUDE.md's ownership map. Tell Leen a sensor must send within 5 s of starting. install.sh does not install rtlogcat.
