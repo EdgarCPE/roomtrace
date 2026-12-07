@@ -59,8 +59,7 @@ int veml7700_read(struct i2c_dev *d, uint16_t *raw)
 /*
  * Linear conversion only. Vishay's app note gives a polynomial correction for
  * low gain, but it grows far too fast at direct-sun counts, so it isn't
- * applied until it has been checked against a light meter. The raw count is
- * sent with every reading so the conversion can be redone later.
+ * applied until it has been checked against a light meter.
  */
 double veml7700_lux(uint16_t raw)
 {

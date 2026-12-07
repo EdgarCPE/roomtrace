@@ -37,8 +37,8 @@ void health_fail(struct health *h, double now, int err, uint64_t seq)
 
     if (!h->degraded && now - h->first_err >= HEALTH_DEGRADED_AFTER_S) {
         h->degraded = true;
+        /* Local log only: the hub contract has no degraded state. */
         rt_log("DEGRADED after %.0f s of errors", now - h->first_err);
-        
     }
     h->retry_at = now + h->backoff_s;
 }
