@@ -490,9 +490,10 @@ else
 fi
 
 # 15. Watchdog line handling, with a scripted hub: a "missing" for a sensor
-#     up under 5 s is ignored; unknown children, the hub itself and unknown
-#     lines are ignored; "back" is reported; a "missing" for a sensor up
-#     over 5 s kills it. The scripted hub, sending "alive" every 0.5 s, is
+#     up under 5 s is kept for later, and the "back" right after cancels it
+#     (so exactly one kill below); unknown children, the hub itself and
+#     unknown lines are ignored; a "missing" for a sensor up over 5 s kills
+#     it. The scripted hub, sending "alive" every 0.5 s, is
 #     never killed.
 cat >"$TMP/fakehub.sh" <<'EOF'
 echo alive >&3
@@ -512,7 +513,7 @@ if start_sup_opts 2 "-w 2 -g 3" "hub=/bin/bash $TMP/fakehub.sh" "bme280=$FAKE $T
     if wait_for "supervisor: watchdog: killing bme280 (pid $BME1): missing" 1 $((LIMIT + 100)) &&
        wait_for 'supervisor: started bme280 ' 2; then
         stop_sup
-        if grep -q 'supervisor: watchdog: bme280 missing, but up only [0-9]* ms; not killing' "$OUT" &&
+        if grep -q 'supervisor: watchdog: bme280 missing, but up only [0-9]* ms; killing at 5000 ms unless it is reported back' "$OUT" &&
            grep -q 'supervisor: watchdog: hub reports nosuch missing, but no such child' "$OUT" &&
            grep -q 'supervisor: watchdog: hub reports hub missing, but no such child' "$OUT" &&
            grep -q 'supervisor: watchdog: unknown line from hub: bogus' "$OUT" &&
@@ -569,6 +570,146 @@ if start_sup_opts 3 "-w 3 -g 5" "$HUB_CHILD" "$SENSOR_CHILD" "veml7700=$SILENT";
         fi
     else
         bad "silent sensor not reported or not killed"
+        stop_sup
+    fi
+else
+    bad "supervisor did not start its children"
+fi
+
+# 18. The late-start gap, with the real hub: veml7700 fails its first three
+#     starts (backoff 1, 2, 4 s), so it starts about 7 s after the hub, then
+#     never sends anything. The hub reports it once, at its 10 s grace,
+#     while it is up only about 3 s; the supervisor keeps the report and
+#     kills it once it has been up 5 s.
+LATE=$TMP/late.sh
+cat >"$LATE" <<EOF
+#!/bin/sh
+n=\$(cat "$TMP/late.count" 2>/dev/null || echo 0)
+echo \$((n + 1)) >"$TMP/late.count"
+[ "\$n" -lt 3 ] && exit 1
+exec sleep 1000
+EOF
+chmod 755 "$LATE"
+rm -f "$SUPLOG" "$HUBLOG" "$TMP/late.count"
+if start_sup_opts 3 "-w 3 -g 5" "$HUB_CHILD" "$SENSOR_CHILD" "veml7700=$LATE"; then
+    if wait_for 'supervisor: started veml7700 ' 4 $((LIMIT + 150)) &&
+       wait_for 'hub: veml7700 missing: nothing heard since the hub started' 1 $((LIMIT + 100)) &&
+       wait_for 'supervisor: watchdog: killing veml7700 ' 1 $((LIMIT + 80)); then
+        LATE_PID=$(sed -n 's/^supervisor: started veml7700 (pid \([0-9]*\))$/\1/p' "$OUT" | sed -n 4p)
+        stop_sup
+        up=$(sed -n 's/.*"event":"watchdog_kill","child":"veml7700",.*"quiet_ms":\([0-9]*\).*/\1/p' "$SUPLOG" | head -n 1)
+        if [ "$SUP_STATUS" = 0 ] &&
+           grep -q "supervisor: watchdog: veml7700 missing, but up only [0-9]* ms; killing at 5000 ms" "$OUT" &&
+           grep -q "supervisor: watchdog: killing veml7700 (pid $LATE_PID): missing" "$OUT" &&
+           [ -n "$up" ] && [ "$up" -ge 5000 ] && [ "$up" -lt 7000 ] &&
+           ! grep -q 'watchdog: killing \(hub\|bme280\)' "$OUT"; then
+            ok "late-starting silent sensor: early report kept, killed at ${up} ms up"
+        else
+            bad "late-starting silent sensor (exit=$SUP_STATUS up=$up pid=$LATE_PID)"
+        fi
+    else
+        bad "late-starting silent sensor never killed"
+        stop_sup
+    fi
+else
+    bad "supervisor did not start its children"
+fi
+
+# 19. Scripted hub: "missing bme280" once, while bme280 is up about 1 s, and
+#     never "back". bme280 is killed once, when its uptime reaches 5 s (not
+#     before: timed here from its start, not taken from the kill record),
+#     and its restart is left alone.
+cat >"$TMP/fakehub19.sh" <<'EOF'
+echo alive >&3
+sleep 1
+echo "missing bme280" >&3
+while :; do echo alive >&3; sleep 0.5; done
+EOF
+rm -f "$SUPLOG"
+if start_sup_opts 2 "-w 2 -g 3" "hub=/bin/bash $TMP/fakehub19.sh" "bme280=$FAKE $TMP/none.sock 1000000 1000"; then
+    t0=$(date +%s%N)
+    BME1=$(pid_of bme280)
+    if wait_for "supervisor: watchdog: killing bme280 (pid $BME1): missing" 1 $((LIMIT + 100)) &&
+       kill_ms=$(( ($(date +%s%N) - t0) / 1000000 )) &&
+       wait_for 'supervisor: started bme280 ' 2; then
+        sleep 6 # the restarted bme280 passes 5 s up: no second kill
+        stop_sup
+        up=$(sed -n 's/.*"event":"watchdog_kill","child":"bme280",.*"quiet_ms":\([0-9]*\).*/\1/p' "$SUPLOG")
+        if [ "$SUP_STATUS" = 0 ] && [ "$(grep -c 'watchdog: killing' "$OUT")" = 1 ] &&
+           [ -n "$up" ] && [ "$up" -ge 5000 ] && [ "$up" -lt 6500 ] && [ "$kill_ms" -ge 4500 ]; then
+            ok "early report without back: killed once, at ${up} ms up (seen ${kill_ms} ms after start)"
+        else
+            bad "early report kept (exit=$SUP_STATUS up=$up seen=${kill_ms:-} ms kills=$(grep -c 'watchdog: killing' "$OUT"))"
+        fi
+    else
+        bad "early report never acted on"
+        stop_sup
+    fi
+else
+    bad "supervisor did not start its children"
+fi
+
+# 20. Scripted hub reports bme280 missing while it is young, then exits; the
+#     next hub never says "back" (it never flagged bme280). The dead hub's
+#     report is dropped: bme280 is not killed.
+cat >"$TMP/fakehub20.sh" <<EOF
+if [ ! -e "$TMP/hub20.ran" ]; then
+    : >"$TMP/hub20.ran"
+    echo alive >&3
+    sleep 1
+    echo "missing bme280" >&3
+    sleep 0.5
+    exit 1
+fi
+while :; do echo alive >&3; sleep 0.5; done
+EOF
+rm -f "$SUPLOG" "$TMP/hub20.ran"
+if start_sup_opts 2 "-w 2 -g 3" "hub=/bin/bash $TMP/fakehub20.sh" "bme280=$FAKE $TMP/none.sock 1000000 1000"; then
+    BME1=$(pid_of bme280)
+    if wait_for 'supervisor: watchdog: bme280 missing, but up only' 1 $((LIMIT + 50)) &&
+       wait_for 'supervisor: started hub ' 2 $((LIMIT + 50)); then
+        sleep 6 # past bme280's 5 s mark
+        stop_sup
+        if [ "$SUP_STATUS" = 0 ] && ! grep -q 'watchdog: killing' "$OUT" &&
+           [ "$(pid_of bme280)" = "$BME1" ]; then
+            ok "report from a hub that exited is dropped: sensor not killed"
+        else
+            bad "stale report acted on (exit=$SUP_STATUS)"
+        fi
+    else
+        bad "scripted hub did not report or restart"
+        stop_sup
+    fi
+else
+    bad "supervisor did not start its children"
+fi
+
+# 21. Scripted hub: "missing bme280" while it is young, then "back bme280",
+#     then only "alive". The back cancels the kept report: bme280 is not
+#     killed, even past its 5 s mark.
+cat >"$TMP/fakehub21.sh" <<'EOF'
+echo alive >&3
+sleep 1
+echo "missing bme280" >&3
+sleep 1
+echo "back bme280" >&3
+while :; do echo alive >&3; sleep 0.5; done
+EOF
+rm -f "$SUPLOG"
+if start_sup_opts 2 "-w 2 -g 3" "hub=/bin/bash $TMP/fakehub21.sh" "bme280=$FAKE $TMP/none.sock 1000000 1000"; then
+    BME1=$(pid_of bme280)
+    if wait_for 'supervisor: watchdog: hub reports bme280 back' 1 $((LIMIT + 50)); then
+        sleep 5 # past bme280's 5 s mark
+        stop_sup
+        if [ "$SUP_STATUS" = 0 ] && ! grep -q 'watchdog: killing' "$OUT" &&
+           grep -q 'supervisor: watchdog: bme280 missing, but up only' "$OUT" &&
+           [ "$(pid_of bme280)" = "$BME1" ]; then
+            ok "back cancels a kept report: sensor not killed"
+        else
+            bad "back did not cancel the kept report (exit=$SUP_STATUS)"
+        fi
+    else
+        bad "scripted hub did not report back"
         stop_sup
     fi
 else

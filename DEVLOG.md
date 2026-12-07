@@ -290,3 +290,24 @@ Items 6-7 on the Pi with Leen: first Pi run, then the power-pull test.
 
 ### OPEN
 The reject line prints the message with %s, so it stops at a NUL (safe, but other control bytes are printed as sent). Late-starting silent sensor gap (item 3 entry). install.sh does not install rtlogcat. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.
+
+
+## 2026-12-06 (Late-starting silent sensors)
+
+### STATE
+A sensor that starts late and never sends anything is now killed and restarted. make test, make asan CC=clang, make memcheck, and make test CC="gcc -m32" all pass (test_log 10492 checks, test_hub 30/30, test_supervisor 21/21, test_deploy 6/6, test_logcat 15/15; memcheck does not run test_deploy).
+
+### DID
+src/supervisor.c: a "missing <name>" for a child up less than RT_HEARTBEAT_TIMEOUT_MS is kept (missing_pending) instead of dropped; check_pending, run every loop pass (at least once a second), kills the child once it has been up that long. Cleared by "back <name>", by the child exiting or starting again, and by close_wd() (the hub that sent it is gone; a new hub never sends "back" for a sensor it never flagged). tests/test_supervisor.sh: test 15's expected message updated (the early report is now kept, and its "back" cancels it). New 18: real hub, veml7700 fails three starts (backoff 1, 2, 4 s), starts about 7 s after the hub and never speaks; reported at the hub's 10 s grace while up about 3 s; killed at about 6 s up. 19: scripted early report and no "back": killed once, not before 5 s up (timed from the start in the test, since the immediate-kill path logs a fixed quiet_ms). 20: a report from a hub that then exits is dropped. 21: "back" cancels a kept report. deploy/README.md: a sensor must send its first heartbeat within 5 s of starting.
+
+### DECIDED
+Fix in the supervisor (keep the early report), not in the hub (repeat reports): no extra log records for a sensor that stays down, and the hub stays unchanged. The rule that follows: a sensor must speak within 5 s of starting, the same liveness rule as always, now from its own start.
+
+### LEARNED
+The committed supervisor fails tests 15, 18 and 19, so the tests show the bug. My first tests missed two broken copies: "back does not cancel" (test 15 stops at the first kill, so it cannot tell an early wrong kill from the right later one) and "kill young sensors at once" (test 19 checked quiet_ms, which that path logs as a constant 5000). Added test 21 and timed test 19 from the start; now every broken copy fails a test. Kills land up to about 1 s after the 5 s mark (the loop's wake interval). The full test run now takes over 10 minutes (memcheck plus the 32-bit build).
+
+### NEXT FIRST STEP
+Items 6-7 on the Pi with Leen, or items 8-9 (latency measurement, soak analysis script) here.
+
+### OPEN
+Tell Leen: a sensor must send within 5 s of starting. install.sh does not install rtlogcat. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.
