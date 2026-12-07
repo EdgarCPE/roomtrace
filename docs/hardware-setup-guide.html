@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RoomTrace Hardware Setup and First Run</title>
+<style>
+  @page { size: A4; margin: 20mm 20mm; }
+  body { font-family: "Times New Roman", "Liberation Serif", serif; font-size: 12pt; color: #000; text-align: justify; line-height: 1.35; }
+  h1 { font-size: 16pt; font-weight: bold; margin: 0 0 4pt; }
+  h2 { font-size: 14pt; font-weight: bold; margin: 18pt 0 6pt; break-after: avoid; }
+  h3 { font-size: 12pt; font-weight: bold; margin: 12pt 0 4pt; break-after: avoid; }
+  p { margin: 0 0 8pt; }
+  p.sub { margin: 0 0 12pt; }
+  pre, code { font-family: "Inconsolata", "DejaVu Sans Mono", monospace; font-size: 11pt; }
+  pre { border: 0.6pt solid #000; padding: 6pt 8pt; margin: 4pt 0 10pt; white-space: pre-wrap; text-align: left; break-inside: avoid; }
+  table { width: 100%; border-collapse: collapse; margin: 4pt 0 10pt; break-inside: avoid; }
+  th, td { border: 0.6pt solid #000; padding: 4pt 6pt; vertical-align: top; text-align: left; }
+  th { font-weight: bold; }
+  .step { break-inside: avoid; }
+</style>
+</head>
+<body>
+
+<h1>RoomTrace: Hardware Setup and First Run</h1>
+<p class="sub">Step by step, from the parts in the bag to readings arriving at the hub. Everything here uses the <code>roomtrace</code> repository. <code>deploy/README.md</code> has more detail on the service and the logs.</p>
+
+<h2>What you have</h2>
+<table>
+  <tr><th>Part</th><th>Notes</th></tr>
+  <tr><td>Raspberry Pi 4 Model B, 4 GB</td><td>Runs the sensor programs, the hub and the supervisor.</td></tr>
+  <tr><td>Raspberry Pi 27W USB-C power supply</td><td>The box says Pi 5, but it also powers a Pi 4.</td></tr>
+  <tr><td>Lexar 32 GB microSD card and Sabrent card reader</td><td>The card holds the operating system.</td></tr>
+  <tr><td>SparkFun VEML7700 light sensor (Qwiic)</td><td>I2C address 0x10. It has two Qwiic ports.</td></tr>
+  <tr><td>Adafruit BME280 (product 2652) and a loose strip of header pins</td><td>Has no Qwiic port, and the header pins are loose (no soldering is planned). Address 0x77 by default.</td></tr>
+  <tr><td>Adafruit cable with sockets (4397)</td><td>A small plug on one end and four separate female sockets on the other. You need two.</td></tr>
+  <tr><td>Adafruit JST SH 4-pin cable, 50 mm (4399)</td><td>Small plugs on both ends. Not needed for this wiring. Keep it as a spare.</td></tr>
+</table>
+<p>No RTC (real-time clock) module was in the photos. This guide leaves it out. The Pi then takes its time from the network, so keep it online while it runs. Step 7 shows how to check.</p>
+
+<h2>Step 1. Put the operating system on the card</h2>
+<p>On your laptop, install Raspberry Pi Imager, put the microSD card in the Sabrent reader and plug that into the laptop. In Imager choose Raspberry Pi 4 as the device, Raspberry Pi OS Lite (64-bit) as the system and the Lexar card as the storage. Before writing, open the settings (the edit button) and fill in a hostname, a username and a password, your Wi-Fi name and password, your time zone, and turn on SSH. Write the card, then put it into the Pi.</p>
+
+<h2>Step 2. Fit the header pins on the BME280 without soldering</h2>
+<p>The strip of seven pins in the bag is loose. Without solder, the only contact between each pin and the board is the pin pressing against the metal ring inside its hole, so this step decides whether the readings are steady. Push the short ends of the pins through the seven holes along the edge of the BME280, with the long ends pointing up, away from the board. Then tilt the strip a few degrees to one side, so every pin wedges against the edge of its hole, and press it in firmly. A small piece of tape across the strip and the board keeps it from falling out of that position. Do not bend the pins sharply, because they snap.</p>
+<p>The pins are labelled <code>VIN</code>, <code>3Vo</code>, <code>GND</code>, <code>SCK</code>, <code>SDO</code>, <code>SDI</code> and <code>CS</code>. You will use only four of them: <code>VIN</code>, <code>GND</code>, <code>SCK</code> and <code>SDI</code>.</p>
+<p><b>A warning about reliability.</b> A pressed-in pin is fine for a first test, but it can lose contact when the cable is touched or the table is knocked. During the 48-hour soak that would look like a sensor fault, and it would spoil the run. If the readings drop out while testing, or the BME280 comes and goes in <code>i2cdetect</code>, the contact is the first thing to suspect. A dependable fix with no soldering is a BME280 board that has a Qwiic port, for example Adafruit's STEMMA QT version of the BME280 (product 4816). It plugs in with the 50 mm cable (4399) you already have, and the software works with it unchanged.</p>
+
+<h2>Step 3. Wire everything with the Pi switched off</h2>
+<p>Unplug the power supply before connecting anything. The two sensors share the same four wires, so they are chained: the Pi connects to the light sensor, and the light sensor connects on to the climate sensor.</p>
+<h3>3a. Pi to the light sensor (first sockets cable)</h3>
+<p>Push the four separate sockets onto the Pi's pins, then push the small plug into either Qwiic port on the VEML7700. The small plug only fits one way round.</p>
+<table>
+  <tr><th>Wire colour</th><th>Signal</th><th>Pi header pin</th></tr>
+  <tr><td>Red</td><td>3.3 V power</td><td>Pin 1</td></tr>
+  <tr><td>Blue</td><td>SDA (data)</td><td>Pin 3</td></tr>
+  <tr><td>Yellow</td><td>SCL (clock)</td><td>Pin 5</td></tr>
+  <tr><td>Black</td><td>GND (ground)</td><td>Pin 6</td></tr>
+</table>
+<p>The header is two rows of 20 pins along one long edge of the Pi. Pin 1 is at the end nearest the SD card slot, on the row closer to the middle of the board. Pins 1, 3 and 5 are the first three pins of that row, and pin 6 is the third pin of the outer row, the row nearest the edge of the board. Check this against the diagram at pinout.xyz before you push anything on, because a wrong pin can damage the Pi. Never connect the red wire to a pin labelled 5V.</p>
+<h3>3b. Light sensor to the climate sensor (second sockets cable)</h3>
+<p>Plug the small plug of the second cable into the VEML7700's free Qwiic port. Push the four sockets onto the BME280 pins as follows.</p>
+<table>
+  <tr><th>Wire colour</th><th>BME280 pin</th></tr>
+  <tr><td>Red</td><td>VIN</td></tr>
+  <tr><td>Black</td><td>GND</td></tr>
+  <tr><td>Blue</td><td>SDI</td></tr>
+  <tr><td>Yellow</td><td>SCK</td></tr>
+</table>
+<p>Leave <code>3Vo</code>, <code>SDO</code> and <code>CS</code> unconnected. On this board SDI is the data line and SCK is the clock line when it is used over I2C. Leaving SDO unconnected makes the board answer at address 0x77, and the software already handles that.</p>
+<p>If you have only one sockets cable, stop here and get another cable or four jumper wires before going on. Do not share the Pi's SDA and SCL pins between two female plugs, because each Pi pin takes only one socket.</p>
+
+<h2>Step 4. Power on and log in</h2>
+<p>Plug in the power supply. Wait about a minute, then from your laptop run the line below, using the username and hostname you chose in Step 1.</p>
+<pre>ssh YOURUSER@YOURHOSTNAME.local</pre>
+
+<h2>Step 5. Turn on I2C and install the tools</h2>
+<p>These commands switch on the I2C bus, install the compiler and the I2C test tools, and let your user read the bus without <code>sudo</code>. The group change only takes effect after the reboot.</p>
+<pre>sudo raspi-config nonint do_i2c 0
+sudo apt update
+sudo apt install -y build-essential i2c-tools
+sudo usermod -aG i2c $USER
+sudo reboot</pre>
+<p>Wait a minute and log in again.</p>
+
+<h2>Step 6. Check that both sensors are found</h2>
+<pre>ls /dev/i2c-1
+i2cdetect -y 1</pre>
+<p>The first line must print <code>/dev/i2c-1</code>. The grid from the second must show <code>10</code> (the light sensor) and <code>77</code> (the climate sensor). Seeing <code>76</code> instead of <code>77</code> is also fine. Two more checks read one register from each chip directly:</p>
+<pre>i2cget -y 1 0x77 0xD0
+i2cget -y 1 0x10 0x04 w</pre>
+<p>The first must print <code>0x60</code>, which is the BME280. Use 0x76 in the command if your grid showed 76. The value <code>0x58</code> would mean the board is a BMP280, which has no humidity sensor. The second prints a number, which is the light sensor's raw count. If either grid entry is missing, stop and fix the wiring before going on (see the table at the end).</p>
+<p>Save the text of the grid and these results. They are the hardware evidence for the prompt log.</p>
+
+<h2>Step 7. Check the clock</h2>
+<pre>timedatectl</pre>
+<p>The line <code>System clock synchronized</code> must say <code>yes</code>. Every reading carries a timestamp from this clock, so a wrong clock gives wrong timestamps. If it says <code>no</code>, check that the Pi can reach the internet.</p>
+
+<h2>Step 8. Copy the code to the Pi</h2>
+<p>On your laptop, in a new terminal, go to the folder that contains <code>roomtrace</code> and copy the whole folder. Change the username and hostname to yours.</p>
+<pre>scp -r roomtrace YOURUSER@YOURHOSTNAME.local:~/</pre>
+
+<h2>Step 9. Build and install</h2>
+<p>On the Pi:</p>
+<pre>cd ~/roomtrace
+make clean
+make
+make test
+sudo deploy/install.sh</pre>
+<p>The build must finish with no warnings or errors, and the tests must show no failures. The tests take a few minutes. The install script copies the programs to <code>/opt/roomtrace/bin</code> and starts a service that also starts by itself after a reboot.</p>
+
+<h2>Step 10. Check that it is running</h2>
+<pre>systemctl status roomtrace
+sudo tail -f /var/lib/roomtrace/roomtrace.log</pre>
+<p>The first command must say <code>active (running)</code> and list four programs: <code>supervisor</code>, <code>hub</code>, <code>bme280</code> and <code>veml7700</code>. The second shows every reading as it arrives: one light line each second and three climate lines every 10 seconds. Press Ctrl-C to stop watching. The service keeps running.</p>
+<p>Events such as errors and restarts are in the journal:</p>
+<pre>journalctl -u roomtrace -f</pre>
+<p>A line starting <code>BME280 found at 0x77</code> is normal. A line saying the hub rejected a message is not, so tell Edgar.</p>
+
+<h2>Step 11. Check that the numbers make sense</h2>
+<p>Light: cover the VEML7700 with your hand and the value should fall to near zero. Shine a phone torch at it and the value should jump. Compare it with a light-meter app on a phone, held next to the sensor. The conversion from raw counts to lux uses a figure from the datasheet that has not been checked yet, so the two numbers may differ. Note both, because the comparison is a result we report.</p>
+<p>Climate: compare the temperature with a thermometer in the same spot. Breathe gently near the BME280 and the humidity should rise within a few readings.</p>
+
+<h2>Step 12. Test an unplugged sensor</h2>
+<p>With <code>journalctl -u roomtrace -f</code> open, pull out the plug of the second cable, the one that goes from the light sensor on to the climate sensor, and wait 50 seconds. The light readings continue. You should see <code>SENSOR_ERR</code> from the climate program within 10 seconds, then <code>DEGRADED</code> about 30 seconds later. Plug it back in. Within about 30 seconds you should see <code>RECOVERED</code> and the climate readings start again. Copy those lines, because they are the hardware debugging evidence for the prompt log.</p>
+
+<h2>Step 13. Start the 48-hour soak</h2>
+<p>Place the sensors where they will stay, then restart the service and write down the time.</p>
+<pre>sudo systemctl restart roomtrace
+date</pre>
+<p>Leave the Pi powered and on the network for 48 hours. At least once, inject a fault and note the time:</p>
+<pre>sudo pkill -9 -x bme280</pre>
+<p>The supervisor restarts the program, and both logs record it. Do not rebuild or reinstall during the soak. When it ends, follow "After the soak: the report" in <code>deploy/README.md</code>.</p>
+
+<h2>If something goes wrong</h2>
+<table>
+  <tr><th>What you see</th><th>Likely cause and fix</th></tr>
+  <tr><td><code>cannot open /dev/i2c-1</code> in the journal</td><td>I2C is not switched on, or the Pi has not been rebooted since Step 5.</td></tr>
+  <tr><td>The <code>i2cdetect</code> grid is empty</td><td>Wiring. Check red on pin 1 and black on pin 6, and that the Qwiic plug is fully pushed in.</td></tr>
+  <tr><td>Only <code>10</code> shows, no <code>76</code> or <code>77</code></td><td>The second cable, or the pressed-in pins. Re-seat the pin strip, and check that blue is on SDI and yellow on SCK.</td></tr>
+  <tr><td>The BME280 appears and disappears</td><td>A loose pin. Press the strip in again, or use a Qwiic BME280 board.</td></tr>
+  <tr><td>Only <code>77</code> shows, no <code>10</code></td><td>The first cable or the Qwiic plug on the VEML7700.</td></tr>
+  <tr><td><code>SENSOR_ERR errno=121</code></td><td>The device stopped answering: a loose wire or plug.</td></tr>
+  <tr><td><code>chip id 0x58 ... BMP280</code></td><td>The board is a BMP280 and cannot measure humidity. It is the wrong part.</td></tr>
+  <tr><td>The service is not running</td><td>Read <code>journalctl -u roomtrace -n 50</code>. If a program is missing, run <code>make</code> and the install script again.</td></tr>
+</table>
+
+</body>
+</html>

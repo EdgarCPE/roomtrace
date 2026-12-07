@@ -1,0 +1,13 @@
+# REFLECTION: Leen
+
+DRAFT, written from my session transcripts. The first question asks about real hardware and I have not run the code on the Pi yet, so the parts marked `[Leen: ...]` must be filled in after the Pi tests, in my own words.
+
+## Where the agent was most and least reliable against real hardware
+
+So far, no sensor has been wired to my code, so I can only say where it was reliable on paper. It was most reliable on work that can be checked against a fixed reference. The BME280 compensation code reproduced the temperature (25.08 °C) and pressure (100,653 Pa) from Bosch's own worked example, and the same code ran against a fake I2C bus for the register and error paths. It was also good at the plumbing around the sensors: timing, buffering and resending readings, and the error and recovery sequence, all of which could be tested without a sensor by simulating the hub going down and a sensor being unplugged.
+
+It was least reliable, or more exactly it could not be reliable, wherever the answer depends on a physical fact it cannot see. The VEML7700's 1.8432 lux per count comes from a datasheet table and is unverified until I compare it with a light meter, and the datasheet's correction for bright light was left out because the agent could not show it was right at direct-sun counts. There is no reference example for the BME280 humidity formula, so my test only checks that it stays between 0 and 100 %RH. The detector thresholds were the agent's guesses, and it said so when I asked. The agent also wrote tests that were wrong more than once, and each time the real output had to be read before the test could be trusted. One of them looked like a memory leak and was a test comparing two different processes. [Leen: after the Pi tests, add where the real sensors disagreed with the code, with the `i2cdetect` and reading output.]
+
+## One bug it introduced, and how it was caught
+
+The sender logged the hub as "reachable" whenever it had nothing buffered, so `rt-climate` wrote a false `HUB_REACHABLE` and `HUB_UNREACHABLE` pair every second during a hub outage. It was not obvious from the code alone. The plan I approved included testing in fake mode, the test killed the hub for 15 s, and the log showed the pair every second while the buffer was empty. The fix was to count the hub as reachable only after a real successful send, and a second run showed one line for the outage and one for the recovery, with every reading arriving in order. What I take from it is that this bug only showed up because the test made the hub fail on purpose. [Leen: if you caught a different bug yourself, replace this one with it.]
