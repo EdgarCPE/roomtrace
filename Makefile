@@ -8,8 +8,8 @@ SUP_BIN  := build/supervisor
 HDRS     := include/roomtrace_msg.h
 CJSON    := third_party/cjson
 
-LIGHT_BIN   := build/rt-light
-CLIMATE_BIN := build/rt-climate
+LIGHT_BIN := build/veml7700
+CLIMATE_BIN := build/bme280
 SENSOR_COMMON := src/util.c src/i2c.c src/loop.c src/sender.c src/health.c
 SENSOR_HDRS := src/util.h src/i2c.h src/loop.h src/sender.h src/health.h
 
