@@ -311,3 +311,24 @@ Items 6-7 on the Pi with Leen, or items 8-9 (latency measurement, soak analysis 
 
 ### OPEN
 Tell Leen: a sensor must send within 5 s of starting. install.sh does not install rtlogcat. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.
+
+
+## 2026-12-06 (Hub crash-during-logging test)
+
+### STATE
+End-to-end test of the hub crashing while logging and being restarted by the supervisor. make test, make asan CC=clang, make memcheck, and make test CC="gcc -m32" all pass (test_log 10492 checks, test_hub 30/30, test_supervisor 22/22, test_deploy 6/6, test_logcat 15/15; memcheck does not run test_deploy).
+
+### DID
+tests/test_supervisor.sh 22: supervisor with the real hub and a sensor sending a reading every 20 ms. Three times: SIGSTOP the hub, append a torn half-record (a 176-byte header cut after 50 payload bytes, with the next seq) to its log, SIGKILL it; the supervisor restarts it. Checks: each restart cuts exactly the torn bytes (71) and logs log_recovered (3) and hub_start (4); <log>.tail holds the three tears, in order; no torn bytes left in the log; readings resume after each restart (10 more each time) and sensor seqs in the log strictly increase (no duplicates or reordering); build/rtlogcat (found next to the supervisor binary) finds the final log all valid with seq unbroken across the four hub runs; clean stop with hub_stop last. No product code changed.
+
+### DECIDED
+SIGSTOP before writing the tear, so the test's bytes never interleave with the hub's own writes; SIGKILL alone cannot tear a write() on Linux, so the tear is injected, as test 17 in test_hub.sh does without the supervisor. rtlogcat is the independent check of the final log.
+
+### LEARNED
+Mutation-checked with hubs built from broken rtlog.c copies: no cut (tears stay; rtlogcat finds damage, later cuts grow), no .tail copy (saved tears differ), seq restarting at 0 (seq chain breaks; recovery then cuts far too much): all fail the test. The full run is now split in two to stay under the 10-minute tool limit (test + asan, then memcheck, then 32-bit).
+
+### NEXT FIRST STEP
+Items 6-7 on the Pi with Leen, or items 8-9 (latency measurement, soak analysis script) here.
+
+### OPEN
+Real power-cut tearing (not injected) only on the Pi (item 7). Tell Leen: a sensor must send within 5 s of starting. install.sh does not install rtlogcat. Leen still to confirm roomtrace_msg.h revision 2 and review the Makefile changes.

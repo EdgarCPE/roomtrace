@@ -716,5 +716,65 @@ else
     bad "supervisor did not start its children"
 fi
 
+# 22. The hub crashes while logging, three times, with a sensor sending a
+#     reading every 20 ms. Each time the hub is frozen (SIGSTOP), a torn
+#     half-record is appended to its log (as a write cut off by the crash),
+#     and it is killed (SIGKILL); the supervisor restarts it. Each restart
+#     must cut exactly the torn bytes (kept in <log>.tail, in order) and
+#     log it; readings resume after every restart, never duplicated or out
+#     of order; and rtlogcat finds the final log all valid, with seq
+#     unbroken across the four hub runs. Then a clean stop.
+LOGCAT_BIN=$(dirname "$SUP")/rtlogcat
+rm -f "$SUPLOG" "$HUBLOG" "$HUBLOG.tail" "$TMP/tears"
+FAST_SENSOR="bme280=$FAKE $SOCK 1000000 20"
+crash_ok=1
+if [ ! -x "$LOGCAT_BIN" ]; then
+    bad "hub crash recovery: $LOGCAT_BIN not built"
+elif start_sup 2 "$HUB_CHILD" "$FAST_SENSOR" && wait_readings 20; then
+    for crash in 1 2 3; do
+        HUBP=$(pid_of hub)
+        kill -STOP "$HUBP"
+        next=$(tail -n 1 "$HUBLOG" | awk '{ print $3 + 1 }')
+        # A record header claiming 176 bytes, cut off after 50 of them.
+        tear=$(printf 'RT1 0badc0de %s 176 {"rx":"2026-12-06T12:00:00.000Z","msg":{"type":"rea' "$next")
+        printf '%s' "$tear" >>"$HUBLOG"
+        printf '%s' "$tear" >>"$TMP/tears"
+        kill -9 "$HUBP"
+        kill -CONT "$HUBP" 2>/dev/null
+        if ! wait_for "supervisor: hub (pid $HUBP) was killed by signal 9" 1 ||
+           ! wait_for 'supervisor: started hub ' $((crash + 1)) $((LIMIT + 100)) ||
+           ! wait_for 'hub: log recovered: cut ' "$crash" $((LIMIT + 50)); then
+            crash_ok=0
+            break
+        fi
+        before=$(hub_readings)
+        wait_readings $((before + 10)) || crash_ok=0 # readings resume
+    done
+    stop_sup
+    cuts=$(sed -n 's/^hub: log recovered: cut \([0-9]*\) bytes after record [0-9]*, saved to .*/\1/p' "$OUT" | tr '\n' ' ')
+    tearlen=${#tear}
+    rec_events=$(grep -c '"event":"log_recovered"' "$HUBLOG")
+    starts=$(grep -c '"event":"hub_start"' "$HUBLOG")
+    sensor_seqs=$(sed -n 's/.*"msg":{"type":"reading","seq":\([0-9]*\),.*/\1/p' "$HUBLOG")
+    ordered=$(awk 'NR > 1 && $1 <= prev { bad = 1 } { prev = $1 } END { print bad ? "no" : "yes" }' <<<"$sensor_seqs")
+    after_last=$(awk '/"event":"hub_start"/ { n = 0; next } /"type":"reading"/ { n++ } END { print n + 0 }' "$HUBLOG")
+    "$LOGCAT_BIN" "$HUBLOG" >"$TMP/logcat.out" 2>&1
+    logcat_st=$?
+    if [ "$crash_ok" = 1 ] && [ "$SUP_STATUS" = 0 ] &&
+       [ "$cuts" = "$tearlen $tearlen $tearlen " ] && [ "$rec_events" = 3 ] && [ "$starts" = 4 ] &&
+       cmp -s "$HUBLOG.tail" "$TMP/tears" && ! grep -q '0badc0de' "$HUBLOG" &&
+       [ "$ordered" = yes ] && [ "$after_last" -ge 10 ] &&
+       [ "$logcat_st" = 0 ] && grep -q '^TOTAL files=1 .* damaged_regions=0 damaged_bytes=0 seq_breaks=0 OK$' "$TMP/logcat.out" &&
+       tail -n 1 "$HUBLOG" | grep -q '"event":"hub_stop"'; then
+        ok "hub killed mid-log 3 times: each torn record cut and kept, readings resume in order, log valid"
+    else
+        bad "hub crash recovery (crashes ok=$crash_ok exit=$SUP_STATUS cuts=[$cuts] want $tearlen x3 recovered=$rec_events starts=$starts ordered=$ordered after_last=$after_last rtlogcat=$logcat_st)"
+        cat "$TMP/logcat.out"
+    fi
+else
+    bad "supervisor did not start the hub and sensor"
+    [ -n "$SUP_PID" ] && stop_sup
+fi
+
 echo "passed=$pass failed=$fail"
 [ "$fail" = 0 ]
