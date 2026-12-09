@@ -1,19 +1,19 @@
 # RoomTrace
 
-CS 370 term project (Colorado State). RoomTrace is a Raspberry Pi 4 that sits in a room and records light and temperature all day. It answers one question for my roommate: did the afternoon sun heat up her side of the room, and how long after the sun came in?
+RoomTrace is a CS 370 term project at Colorado State University. It is a Raspberry Pi 4 that stays in a room and records light and temperature all day. Its purpose is to answer one question for its user, Ghala: did the afternoon sun heat up her side of the room, and how long after the sun came in did it happen?
 
-Two people built it. Leen wrote the two sensor programs. Edgar wrote the hub, the log and the supervisor.
+Authors: Leen and Edgar. Leen wrote the two sensor programs, and Edgar wrote the hub, the log and the supervisor.
 
 ## How it works
 
-Four programs run on the Pi.
+Four programs run on the Pi:
 
 - `veml7700` reads the light sensor once a second.
 - `bme280` reads temperature, humidity and pressure every 10 seconds.
-- `hub` gets their messages on a Unix socket, checks them and writes them to a log.
-- `supervisor` starts the other three and restarts any that die or hang. systemd starts the supervisor.
+- `hub` receives their messages on a Unix socket, checks them and writes them to a log.
+- `supervisor` starts the other three and restarts any that crash or hang. The supervisor itself is started by systemd.
 
-The design is in `docs/DESIGN.md` and the problem it solves is in `docs/PROBLEM.md`. The message format is in `include/roomtrace_msg.h`.
+The design is described in `docs/DESIGN.md`, the problem in `docs/PROBLEM.md`, and the message format in `include/roomtrace_msg.h`.
 
 ## What you need
 
@@ -23,15 +23,15 @@ The design is in `docs/DESIGN.md` and the problem it solves is in `docs/PROBLEM.
 - Two cables with a small plug on one end and four female sockets on the other
 - A laptop on the same network
 
-We did not solder. The BME280 comes with loose header pins, and we press them into the holes. That works for a test, but the contact can be poor. If the BME280 comes and goes, a board with a Qwiic port is better.
+No soldering is needed. The BME280 comes with loose header pins, which are pressed into its holes. This works for testing, but the contact can be poor. If the BME280 keeps dropping out, a BME280 board with a Qwiic port is a more reliable choice.
 
 ## Set up from scratch
 
-The long version with pictures of each step is `docs/RoomTrace-Hardware-Setup-Guide.pdf`. This is the short version.
+A detailed step-by-step version is in `docs/RoomTrace-Hardware-Setup-Guide.pdf`. This section is the short version.
 
 **1. Put the system on the card.** Use Raspberry Pi Imager. Choose Raspberry Pi OS Lite (64-bit). In the settings, set a hostname, a user and password, Wi-Fi, your time zone, and turn on SSH.
 
-**2. Wire it with the power off.** Both sensors share the same four wires. The Pi goes to the light sensor, and the light sensor goes on to the BME280.
+**2. Wire the sensors with the power off.** Both sensors share the same four wires. The Pi connects to the light sensor, and the light sensor connects on to the BME280.
 
 | Wire | Signal | Pi pin | BME280 pin |
 |---|---|---|---|
@@ -40,7 +40,7 @@ The long version with pictures of each step is `docs/RoomTrace-Hardware-Setup-Gu
 | Yellow | SCL | 5 | SCK |
 | Black | GND | 6 | GND |
 
-Use 3.3 V only. Never connect to a 5 V pin. Check the pins against pinout.xyz before you push anything on.
+Use 3.3 V only and never connect to a 5 V pin. Check the pin numbers against pinout.xyz before connecting anything.
 
 **3. Log in and turn on I2C.**
 
@@ -61,7 +61,7 @@ i2cdetect -y 1
 
 You should see `10` and `77` (or `76`). `i2cget -y 1 0x77 0xD0` should print `0x60`. If it prints `0x58`, the board is a BMP280 and has no humidity sensor.
 
-**5. Check the clock.** `timedatectl` must say the system clock is synchronized. Every reading has a timestamp. The Pi has no clock module, so it needs the network.
+**5. Check the clock.** `timedatectl` must report that the system clock is synchronized. Every reading carries a timestamp, and since the Pi has no clock module, it needs the network to keep the correct time.
 
 **6. Copy the code, build, test and install.** On the laptop:
 
@@ -78,7 +78,7 @@ make test
 sudo deploy/install.sh
 ```
 
-The build treats warnings as errors, so it must print none. `make test` takes a few minutes and needs no sensors. The install script copies the programs to `/opt/roomtrace/bin`, makes a `roomtrace` user, installs the service and starts it. It also starts after a reboot.
+The build treats warnings as errors, so it must finish without any. `make test` takes a few minutes and does not need the sensors. The install script copies the programs to `/opt/roomtrace/bin`, creates a `roomtrace` user, and installs and starts the service, which also starts automatically after a reboot.
 
 ## Check that it runs
 
@@ -88,23 +88,23 @@ sudo tail -f /var/lib/roomtrace/roomtrace.log
 journalctl -u roomtrace -f
 ```
 
-The first should say `active (running)`. The log shows each reading, one light line a second and three climate lines every 10 seconds. The journal shows events only: errors, restarts, rejected messages.
+The first command should report `active (running)`. The log shows every reading: one light line each second and three climate lines every 10 seconds. The journal shows only events, such as errors, restarts and rejected messages.
 
 Each log line looks like `RT1 <crc32> <seq> <length> <json>`. The log rotates at 16 MiB and keeps 30 old files.
 
 ## Try a failure
 
-Pull the cable between the light sensor and the BME280 for a minute. The journal shows `SENSOR_ERR`, then `DEGRADED` after about 30 seconds. Plug it back in and you get `RECOVERED`. To kill a program on purpose:
+Unplug the cable between the light sensor and the BME280 for one minute. The journal shows `SENSOR_ERR`, followed by `DEGRADED` after about 30 seconds. When the cable is plugged back in, `RECOVERED` appears. To stop a program on purpose:
 
 ```
 sudo pkill -9 -x bme280
 ```
 
-The supervisor restarts it and both logs say so.
+The supervisor restarts it, and both logs record the restart.
 
 ## The 48-hour run
 
-Restart the service, write down the time, and leave it alone for 48 hours. Afterwards, copy the logs and run the report. The steps are in `deploy/README.md`.
+Restart the service, note the time, and leave the Pi running for 48 hours. Afterwards, copy the logs and run the report as described in `deploy/README.md`.
 
 ```
 python3 tools/soak_report.py ~/soak-logs --csv ~/soak-csv > ~/soak-report.txt
@@ -133,10 +133,10 @@ python3 tools/soak_report.py ~/soak-logs --csv ~/soak-csv > ~/soak-report.txt
 | `make memcheck` | Clean rebuild, then the tests under valgrind |
 | `make clean` | Deletes `build/` |
 
-The code is C17 and builds with `-Wall -Wextra -Werror`. The product makes no network calls and uses no AI model. Claude Code was used only to help write and check the code.
+The code is written in C17 and builds with `-Wall -Wextra -Werror`. The product makes no network calls and contains no AI model. Claude Code was used only during development, to help write and check the code.
 
 ## Known limits
 
 - The detector (the rule that uses both sensors) and a way to look at the results are not built yet.
 - The scale factor for the light sensor (1.8432 lux per count) comes from the datasheet and has not been compared with a light meter.
-- A Pi without network can boot with the wrong time. Readings are still saved in the right order.
+- A Pi without a network connection can boot with the wrong time. Readings are still saved in the correct order.
