@@ -1,13 +1,23 @@
 # REFLECTION: Leen
 
-DRAFT, written from my session transcripts. The first question asks about real hardware and I have not run the code on the Pi yet, so the parts marked `[Leen: ...]` must be filled in after the Pi tests, in my own words.
+## Where the agent was reliable and where it was not
 
-## Where the agent was most and least reliable against real hardware
+It was most reliable on things I could check against a fixed number. The BME280 maths gave Bosch's example answers (25.08 °C and 100,653 Pa). The timing, buffering, retry and recovery code could be tested with no sensor by killing the hub and "unplugging" a sensor in a test. It was also quick at moving my code to Edgar's message format and merging with his branch.
 
-So far, no sensor has been wired to my code, so I can only say where it was reliable on paper. It was most reliable on work that can be checked against a fixed reference. The BME280 compensation code reproduced the temperature (25.08 °C) and pressure (100,653 Pa) from Bosch's own worked example, and the same code ran against a fake I2C bus for the register and error paths. It was also good at the plumbing around the sensors: timing, buffering and resending readings, and the error and recovery sequence, all of which could be tested without a sensor by simulating the hub going down and a sensor being unplugged.
+It was least reliable when the answer depends on something it cannot see. The light sensor's 1.8432 lux per count comes from a datasheet table and I have not compared it with a light meter. The agent left out the datasheet's correction for bright light because it could not show the correction was right. The BME280 humidity formula has no official example, so my test only checks that it stays between 0 and 100 %RH. The detector numbers were the agent's guesses, and it said so when I asked. It also assumed the BME280 was at address 0x76, and my bought board answers at 0x77. I only found that from photos of the parts.
 
-It was least reliable, or more exactly it could not be reliable, wherever the answer depends on a physical fact it cannot see. The VEML7700's 1.8432 lux per count comes from a datasheet table and is unverified until I compare it with a light meter, and the datasheet's correction for bright light was left out because the agent could not show it was right at direct-sun counts. There is no reference example for the BME280 humidity formula, so my test only checks that it stays between 0 and 100 %RH. The detector thresholds were the agent's guesses, and it said so when I asked. The agent also wrote tests that were wrong more than once, and each time the real output had to be read before the test could be trusted. One of them looked like a memory leak and was a test comparing two different processes. [Leen: after the Pi tests, add where the real sensors disagreed with the code, with the `i2cdetect` and reading output.]
+I have not run the code on the Pi at the time of writing this. [Leen: update after the Pi run, with what the real sensors did differently.]
 
-## One bug it introduced, and how it was caught
+## Bugs and mistakes caught
 
-The sender logged the hub as "reachable" whenever it had nothing buffered, so `rt-climate` wrote a false `HUB_REACHABLE` and `HUB_UNREACHABLE` pair every second during a hub outage. It was not obvious from the code alone. The plan I approved included testing in fake mode, the test killed the hub for 15 s, and the log showed the pair every second while the buffer was empty. The fix was to count the hub as reachable only after a real successful send, and a second run showed one line for the outage and one for the recovery, with every reading arriving in order. What I take from it is that this bug only showed up because the test made the hub fail on purpose. [Leen: if you caught a different bug yourself, replace this one with it.]
+The agent wrote tests that were wrong several times. The worst looked like a memory leak and was a test comparing two different processes. Each time the real output had to be read before the test could be trusted.
+
+The sender had two bugs that only a test that breaks things on purpose could show. First it said the hub was reachable whenever its buffer was empty, so it logged a false outage every second. Second, heartbeats used up a `seq` number even when they were never sent, so after a hub restart Edgar's hub counted lost messages that were not lost. The second one only showed up when I ran my sensors against his real hub. His tests used a fake sensor, and mine used a fake hub, so neither side saw it alone.
+
+## Where I had to step in
+
+The agent did things I did not ask for. It committed a folder of files without being asked. And it built a checker program when I wanted the real programs for the Pi. Both times I said so and it fixed them, but it cost time on a tight schedule. I now say what I want done and not done, for example "do not commit yet" and "do not push yet".
+
+## What I would do differently
+
+I would pick fewer features in the first design. The dashboard, the detector and the tag command were all in the plan, and none of them are built. I would also test against Edgar's real hub much earlier, because that is where the integration bug was. And I would start the hardware tests sooner, so the Pi evidence does not wait until the last days.

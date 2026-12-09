@@ -1,4 +1,4 @@
-# Problem memo -- RoomTrace (Leen, solo)
+# Problem memo -- RoomTrace (Leen and Edgar)
 
 ## The user
 
@@ -37,9 +37,9 @@ did that take.
 ## The sensors
 
 Two physically distinct sensors on the same I2C bus, cooperating rather
-than merely coexisting: **BME280** (temperature, relative humidity) and
-**BH1750** (ambient light in lux). The pipeline detects the start and
-end of a bright period from the BH1750 stream, then checks whether the
+than merely coexisting: **BME280** (temperature, relative humidity, pressure) and
+**VEML7700** (ambient light in lux). The pipeline detects the start and
+end of a bright period from the VEML7700 stream, then checks whether the
 BME280 stream shows a persistent temperature rise in a later window,
 recording the lag and magnitude. Neither stream alone can answer
 whether strong light caused the room to warm -- that needs both,
@@ -47,21 +47,29 @@ aligned in time.
 
 ## The mechanisms
 
-First guess, allowed to change by the design document (M2):
+- **Mechanism E -- process isolation and IPC.** Two sensor programs
+  (light and climate) run as separate processes and send one JSON
+  message per reading to a hub over a Unix datagram socket. Each sends
+  a heartbeat every second. If a sensor goes quiet for 5 seconds, the hub
+  reports it and the supervisor kills and restarts it, with a delay that
+  grows from 1 to 60 seconds. The hub has a watchdog too. Justification:
+  if the light process hangs, the temperature process, and the history
+  being built, must keep running rather than dying with it.
+- **Mechanism D -- recoverable append-only storage.** The hub writes each
+  reading as one checked line with a sequence number and a CRC-32, synced
+  at most once a second. On restart it checks every record and cuts off
+  any damaged tail, keeping it in a `.tail` file. The log rotates so it
+  cannot fill the card. Justification: a history that silently loses
+  data after a power blip is worse than no history, since Ghala would
+  act on it believing it's complete.
 
-- **Mechanism E -- process isolation and IPC.** Independent C sensor
-  processes send timestamped messages to a local hub over a Unix
-  domain socket; a supervisor tracks heartbeats and restarts a failed
-  child with backoff. Justification: if the light process hangs, the
-  temperature process -- and the history being built -- must keep
-  running rather than dying with it.
-- **Mechanism D -- recoverable append-only storage.** Aligned readings
-  are written as length-prefixed, checksummed, sequence-numbered
-  records with batched writes and a deliberate sync policy; on restart
-  the log is scanned and any corrupt or partial tail is truncated.
-  Justification: a history that silently loses data after a power blip
-  is worse than no history, since Ghala would act on it believing it's
-  complete.
+## What changed since the first memo
+
+I am no longer working alone. Edgar owns the hub, the log and the
+supervisor. I own the sensor programs. The light sensor is a VEML7700,
+not a BH1750. Readings are stored one by one with their own timestamps,
+and the detector will line them up later. The detector and a way to look
+at the results are designed but not built yet.
 
 ## The risk
 
@@ -72,7 +80,7 @@ rise the BME280 is supposed to detect, making a genuinely sunny day
 look mild. The 48-hour soak and any labeled evaluation episodes need to
 log or control for AC/fan state, or the core claim -- "your side heated
 up from direct sun, not drift" -- can't be established with confidence.
-Sensor placement carries the same risk in miniature: the BH1750 must
+Sensor placement carries the same risk in miniature: the VEML7700 must
 sit where it actually sees the direct beam on her side of the window,
 not wherever is easiest to mount. A secondary, more generic risk is
 the shared I2C bus: a wiring fault can take both sensors down at once,
