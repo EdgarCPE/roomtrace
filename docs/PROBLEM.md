@@ -31,3 +31,5 @@ Ghala's own workarounds can hide the effect the device is meant to measure. If s
 ## Changes since the first memo
 
 The project is now a two-person team. Edgar owns the hub, the log and the supervisor, and Leen owns the sensor programs. The light sensor is a VEML7700 instead of a BH1750. Readings are stored one by one with their own timestamps, and the analysis will line them up later. The detector and a way to view its results are designed but not built.
+
+**Where it ended.** The two sensor processes, the hub, the recoverable log and the supervisor are built and ran unattended on the Pi for 64.7 hours with no lost readings (EVALUATION.md). The combined light-then-heat analysis, the part that actually answers Ghala's question, was not implemented. RoomTrace therefore keeps a complete, checked history of both sensors that this analysis can be run on later, but it does not yet tell Ghala when the sun heated her side. That analysis is the main piece of future work.
