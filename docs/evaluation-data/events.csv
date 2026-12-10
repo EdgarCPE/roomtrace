@@ -1,0 +1,5 @@
+time,source,event
+2026-12-07 07:01:11,supervisor,supervisor started
+2026-12-07 07:01:11,hub,hub started
+2026-12-09 23:40:23,supervisor,bme280 exited (signal 9) after 64h39m12s
+2026-12-09 23:40:25,hub,"bme280 restarted (seq 0, expected 302580)"

@@ -1,0 +1,41 @@
+== INTEGRITY (rtlogcat) ==
+hub log: 1 files, 302930 valid records, 0 damaged regions, 0 seq breaks, 0 missing files
+supervisor log: 1 files, 71 valid records, 0 damaged regions, 0 seq breaks, 0 missing files
+
+== SPAN ==
+from 2026-12-07 07:01:11 to 2026-12-09 23:44:01 UTC: 64h42m50s (64.7 h)
+
+== HEALTH RECORDS ==
+supervisor heartbeat: 64 records, typical interval 1h00m00s, longest 1h00m00s
+hub_heartbeat: 64 records, typical interval 1h00m00s, longest 1h00m00s
+last hub_heartbeat: received=760318 rejected=0 heartbeats=460799 lost=0 records=299583 syncs=229130 write_errors=0 rotations=- rotate_errors=-
+last supervisor heartbeat: exits=0 restarts=0; children: hub up, bme280 up, veml7700 up
+
+== MEMORY (VmRSS, kB, from supervisor heartbeats) ==
+process      samples    first     last      min      max    per day notes
+bme280            64     1540     1540     1540     1540         +0 
+hub               64     1468     1468     1468     1468         +0 
+supervisor        64     1516     1516     1516     1516         +0 
+veml7700          64     1568     1568     1568     1568         +0 
+
+== RESTARTS AND FAULTS ==
+2026-12-07 07:01:11  supervisor supervisor started
+2026-12-07 07:01:11  hub        hub started
+2026-12-09 23:40:23  supervisor bme280 exited (signal 9) after 64h39m12s
+2026-12-09 23:40:25  hub        bme280 restarted (seq 0, expected 302580)
+totals: exit bme280=1, hub_start=1, restarted bme280=1, supervisor_start=1
+
+== MISSING READINGS ==
+sensor/measurement       period  expected  received   missing coverage
+bme280/humidity             10s     23298     23298         0  100.00%
+bme280/pressure             10s     23298     23298         0  100.00%
+bme280/temperature          10s     23298     23298         0  100.00%
+veml7700/light               1s    232971    232970         1  100.00%
+  gap 2s from 2026-12-09 23:34:44 to 2026-12-09 23:34:46 (about 1 readings)
+messages lost (seq gaps seen by the hub): none
+status messages: none
+
+== FINDINGS ==
+- 1 child exits (see RESTARTS AND FAULTS)
+
+CSV files written to evaluation-data

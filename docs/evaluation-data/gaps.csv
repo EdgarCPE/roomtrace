@@ -1,0 +1,2 @@
+sensor_measurement,from,to,seconds,missing_readings
+veml7700/light,2026-12-09 23:34:44,2026-12-09 23:34:46,1.608,1
