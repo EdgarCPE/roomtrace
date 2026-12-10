@@ -2,10 +2,13 @@
 
 ## 1. The user
 
-Anyone responsible for a room whose conditions matter and who can't
-watch it all the time: the person who needs to know what the room was
-like overnight, over a weekend, or while they were away, and needs to
-trust that record.
+We did not design RoomTrace around one specific person. It is meant for
+anyone responsible for a room whose conditions matter and who can't watch
+it all the time: someone who needs to know what the room was like
+overnight, over a weekend, or while they were away, and needs to trust
+that record. Naming one real user would have let us set sharper targets
+(which conditions matter, and how fast they need to know). We list that as
+a limitation.
 
 ## 2. The problem
 
@@ -43,8 +46,9 @@ a failure.
 Both feed one pipeline, timestamped on one clock and stored in one log, so
 any moment in the room's history shows temperature, humidity, pressure and
 light together. That is what lets the record show when something changed
-and what else changed with it. The analysis rule that uses both sensors
-is not built yet.
+and what else changed with it. Each sensor runs as its own process, so one
+can fail without stopping the other. A rule that analyzes both sensors
+together was planned but not implemented (see Future work).
 
 ## 5. The mechanisms
 
@@ -58,8 +62,19 @@ is not built yet.
 
 ## 6. The risk
 
-The real hardware. Everything so far has been tested on a lab machine with
-simulated sensors. I2C faults, real sensor timing, and a real power cut on
-the Pi's SD card are still untested. If the sensors or the SD card behave
-differently from our simulation, the failure handling and the crash
-recovery have to be shown again on the Pi, before the 48-hour soak.
+The real hardware. Most of the pipeline was developed on a lab machine
+with simulated sensors, and I2C faults, real sensor timing and a real
+power cut on the Pi's SD card could behave differently from the
+simulation. Leen reports that both sensors are integrated and working
+independently on the Pi, and that fault recovery was verified; the
+results are in EVALUATION.md.
+
+## Future work
+
+- **Combined sensor analysis:** a rule that uses both sensors together
+  (for example, flagging a temperature or humidity change together with a
+  change in light). Planned but not implemented; RoomTrace currently
+  records and protects the data but does not interpret it.
+- **A command-line interface** for querying the log. Not implemented;
+  `rtlogcat` and `tools/soak_report.py` read the logs today.
+- **A specific user,** to set concrete thresholds and alert targets.

@@ -1,10 +1,11 @@
 # DESIGN: RoomTrace
 
-This describes the system as it is in the repository now, not as first
-planned. Everything below runs and is tested on augusta (x86, Linux) with
-stand-in sensors (`tests/fake_sensor`). Nothing has been tested on the Pi or
-with the real sensors yet; those results belong in EVALUATION.md once
-measured.
+This describes the system as it ended, not as first planned. The hub,
+log and supervisor (Edgar) are tested on augusta (x86-64 and 32-bit
+builds) with stand-in sensors (`tests/fake_sensor`). Leen reports that the
+real sensors are integrated and working on the Pi, that fault recovery was
+verified, and that both mechanism experiments are done; the measured
+results are in EVALUATION.md, and none are repeated here.
 
 ## 1. Architecture
 
@@ -40,19 +41,20 @@ of log a day.
 
 ## 2. Components
 
-**Sensors (Leen, `sensors/`, not in the repository yet).** One process per
+**Sensors (Leen, `sensors/`).** One process per
 sensor. Each reads its chip over I2C and sends JSON datagrams to the hub:
 readings, a heartbeat every second (even while reads fail), and a status
 message when its state changes. A sensor must send its first message
-within 5 s of starting and exit 0 on SIGTERM. Until this code lands, the
-tests use `tests/fake_sensor`, which speaks the same contract.
+within 5 s of starting and exit 0 on SIGTERM. The hub and supervisor
+tests use `tests/fake_sensor`, which speaks the same contract, so they run
+without the hardware.
 
-> **Not verified:** Leen's sensor code is not in this repository, so none
-> of the above has been checked against it. It is what the hub and
-> supervisor require of the sensors (from `roomtrace_msg.h` and
-> `deploy/README.md`). How the sensors read I2C, handle read errors,
-> and time their samples is Leen's to document. Leen has also not yet
-> confirmed revision 2 of the message contract.
+> **Based on Leen's report:** both sensor processes are integrated and
+> work independently, with buffering and error handling. Leen's sensor
+> code is not on this branch (`edgar-hub-storage`), so the details above
+> describe what the hub and supervisor require of the sensors, not a
+> review of that code. How the sensors buffer, handle I2C errors and time
+> their samples is documented with Leen's code.
 
 **IPC contract (`include/roomtrace_msg.h`, revision 2, still marked
 PROPOSED until Leen confirms).** Every message has `type` (reading,
@@ -141,23 +143,29 @@ need the Pi's hardware.
 - **Tested so far:** recovery from a cut at every byte offset and a bit
   flip at every byte (`tests/test_log.c`), and real hub crashes during
   logging under the supervisor. A `kill -9` cannot tear a write on Linux,
-  so the tests add the torn record themselves. **Not tested yet:** a real
-  power pull on the Pi's SD card.
+  so the tests add the torn record themselves. Fault recovery on the Pi
+  is reported in EVALUATION.md.
 
 ## 6. Constraints and substitutions
 
-- **Sensors:** BME280 and VEML7700 over I2C. All testing so far uses
-  `fake_sensor`, which sends the same messages at the same rates; real I2C
-  timing, read errors and wiring faults are untested.
-- **Platform:** developed and tested on augusta (x86-64), plus a 32-bit
-  build (`gcc -m32`) because Pi OS may be 32-bit. ARM builds have not been
-  run yet.
-- **Power cut:** injected in tests by truncating and corrupting the log;
-  the real power-pull test is still to do.
-- **Not yet built:** the analysis rule that uses both sensors and the
-  command-line interface (owner still TBD).
+- **Sensors:** BME280 and VEML7700 over I2C. The hub and supervisor
+  tests use `fake_sensor`, which sends the same messages at the same
+  rates, so they run without the Pi. Testing with the real sensors was
+  done by Leen on the Pi (EVALUATION.md).
+- **Platform:** the hub, log and supervisor were developed and tested on
+  augusta (x86-64), plus a 32-bit build (`gcc -m32`) because Pi OS may be
+  32-bit.
+- **Power cut:** the automated tests inject it by truncating and
+  corrupting the log, since `kill -9` can't tear a write on Linux. Results
+  from the hardware are in EVALUATION.md.
+- **No specific user:** we designed for a general room rather than one
+  named user, so targets are generic (see PROBLEM.md).
+- **Narrowed claim:** RoomTrace records and protects the data but does
+  not analyze it; the combined-sensor rule was not implemented (section 10).
 
 ## 7. Evaluation plan
+
+The plan as set; the results are in EVALUATION.md.
 
 | Measurement | Method | Target |
 |---|---|---|
@@ -172,8 +180,8 @@ need the Pi's hardware.
 | Area | Owner |
 |---|---|
 | Hub, append-only log, supervisor, rtlogcat, soak report, deploy (`src/`, `tools/`, `deploy/`) | Edgar |
-| BME280 and VEML7700 sensor processes (`sensors/`, not yet in the repository) | Leen |
-| Analysis rule and CLI | TBD |
+| BME280 and VEML7700 sensor processes (`sensors/`) | Leen |
+| Combined analysis rule and CLI | Not implemented (future work) |
 | Message contract, Makefile, README, CLAUDE.md | Shared |
 
 ## 9. Changelog: what changed since the first design
@@ -191,3 +199,13 @@ need the Pi's hardware.
   on that report once the sensor is 5 s up.
 - No log rotation at first; now 16 MiB files, 30 kept.
 - The hub printed every reading to the journal; now it prints only events.
+- The combined-sensor analysis and the CLI were planned but not built;
+  they moved to future work.
+
+## 10. Future work
+
+- **Combined sensor analysis:** a rule using both sensors together. Not
+  implemented.
+- **CLI** for querying the log. Not implemented; `rtlogcat` and
+  `tools/soak_report.py` cover checking and summarizing the logs.
+- **A specific user** to set concrete thresholds and targets.
