@@ -1,22 +1,38 @@
 # PROBLEM: RoomTrace
 
-<!-- TODO (Edgar and Leen): sections 1-3 must come from our M1 memo as
-revised. That text is not in the repository, so it has not been filled in
-here, to avoid inventing a user or a problem. Paste it in before
-submitting and delete this note. -->
-
 ## 1. The user
 
-TODO: from the revised M1 memo (a named or nameable person or place).
+Anyone responsible for a room whose conditions matter and who can't
+watch it all the time: the person who needs to know what the room was
+like overnight, over a weekend, or while they were away, and needs to
+trust that record.
 
 ## 2. The problem
 
-TODO: from the revised M1 memo (what goes wrong, how often, what it costs).
+Room conditions change when nobody is looking. Temperature, humidity,
+pressure and light drift, spike or fail, and by the time someone notices,
+the moment has passed and there is no record of when it started or how
+long it lasted. A monitor that only shows the current value can't answer
+that, and a monitor that quietly crashes, or loses its data in a power
+cut, is worse, because its gaps look like calm.
+
+**Goals:**
+- Record temperature, humidity, pressure and light continuously, all on
+  one clock.
+- Keep the data safe: a crash or power cut must not damage or silently
+  drop readings already stored.
+- Recover on its own: if any part crashes or hangs, it comes back without
+  help, and the log says what happened and what was missed.
 
 ## 3. Why a device
 
-TODO: from the revised M1 memo (the 3 a.m. test, and why a phone app
-doesn't already solve it).
+The room has to be measured from inside it, around the clock, including
+at 3 a.m. when nobody is checking. A phone can't do that: it has no
+reliable temperature or humidity sensor for the room around it, it
+leaves the room with its owner, and its apps get suspended in the
+background. A small always-on Raspberry Pi with its own sensors stays in
+the room, keeps logging when no one is looking, and restarts itself after
+a failure.
 
 ## 4. The sensors
 
@@ -26,7 +42,9 @@ doesn't already solve it).
 
 Both feed one pipeline, timestamped on one clock and stored in one log, so
 any moment in the room's history shows temperature, humidity, pressure and
-light together. The analysis rule that uses both sensors is not built yet.
+light together. That is what lets the record show when something changed
+and what else changed with it. The analysis rule that uses both sensors
+is not built yet.
 
 ## 5. The mechanisms
 

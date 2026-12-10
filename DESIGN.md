@@ -47,6 +47,13 @@ message when its state changes. A sensor must send its first message
 within 5 s of starting and exit 0 on SIGTERM. Until this code lands, the
 tests use `tests/fake_sensor`, which speaks the same contract.
 
+> **Not verified:** Leen's sensor code is not in this repository, so none
+> of the above has been checked against it. It is what the hub and
+> supervisor require of the sensors (from `roomtrace_msg.h` and
+> `deploy/README.md`). How the sensors read I2C, handle read errors,
+> and time their samples is Leen's to document. Leen has also not yet
+> confirmed revision 2 of the message contract.
+
 **IPC contract (`include/roomtrace_msg.h`, revision 2, still marked
 PROPOSED until Leen confirms).** Every message has `type` (reading,
 heartbeat or status), `seq`, `sensor` and an ISO 8601 UTC `timestamp` with
@@ -165,7 +172,7 @@ need the Pi's hardware.
 | Area | Owner |
 |---|---|
 | Hub, append-only log, supervisor, rtlogcat, soak report, deploy (`src/`, `tools/`, `deploy/`) | Edgar |
-| BME280 and VEML7700 sensor processes (`sensors/`) | Leen |
+| BME280 and VEML7700 sensor processes (`sensors/`, not yet in the repository) | Leen |
 | Analysis rule and CLI | TBD |
 | Message contract, Makefile, README, CLAUDE.md | Shared |
 
