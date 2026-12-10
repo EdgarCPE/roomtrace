@@ -1,0 +1,760 @@
+{
+ "integrity": {
+  "roomtrace.log": {
+   "valid": 302930,
+   "bad": 0,
+   "seq_breaks": 0,
+   "first_seq": 0,
+   "last_seq": 302929
+  },
+  "supervisor.log": {
+   "valid": 71,
+   "bad": 0,
+   "seq_breaks": 0,
+   "first_seq": 0,
+   "last_seq": 70
+  },
+  "performance-test.log": {
+   "valid": 234,
+   "bad": 0,
+   "seq_breaks": 0,
+   "first_seq": 306595,
+   "last_seq": 306828
+  }
+ },
+ "soak_span_h": 64.714,
+ "soak_events": {
+  "hub_start": 1,
+  "reading": 302864,
+  "hub_heartbeat": 64,
+  "sensor_restarted": 1
+ },
+ "soak_readings": {
+  "bme280/humidity": {
+   "count": 23298,
+   "first": "2026-12-07T07:01:12.441000+00:00",
+   "last": "2026-12-09T23:43:55.887000+00:00",
+   "expected_by_timestamp_span": 23297,
+   "latency_ms": {
+    "n": 23298,
+    "min": 0,
+    "p50": 0.0,
+    "p90": 0.0,
+    "p99": 6.0,
+    "p99.9": 9.0,
+    "max": 15,
+    "mean": 0.3107
+   },
+   "latency_hist": {
+    "0": 21983,
+    "1": 9,
+    "2": 3,
+    "3": 5,
+    "5": 1016,
+    "6": 83,
+    "7": 2,
+    "8": 163,
+    "9": 33,
+    "15": 1
+   },
+   "interval_ms": {
+    "n": 23297,
+    "min": 3446,
+    "p50": 10000.0,
+    "p90": 10000.0,
+    "p99": 10003.0,
+    "p99.9": 10003.0,
+    "max": 10003,
+    "mean": 9999.7187
+   },
+   "interval_dev_hist": {
+    "-6554": 1,
+    "-3": 661,
+    "-2": 2,
+    "-1": 22,
+    "0": 21925,
+    "1": 23,
+    "2": 3,
+    "3": 660
+   }
+  },
+  "bme280/pressure": {
+   "count": 23298,
+   "first": "2026-12-07T07:01:12.441000+00:00",
+   "last": "2026-12-09T23:43:55.887000+00:00",
+   "expected_by_timestamp_span": 23297,
+   "latency_ms": {
+    "n": 23298,
+    "min": 0,
+    "p50": 0.0,
+    "p90": 0.0,
+    "p99": 6.0,
+    "p99.9": 9.0,
+    "max": 15,
+    "mean": 0.3127
+   },
+   "latency_hist": {
+    "0": 21975,
+    "1": 17,
+    "2": 3,
+    "3": 5,
+    "5": 990,
+    "6": 109,
+    "7": 2,
+    "8": 149,
+    "9": 47,
+    "15": 1
+   },
+   "interval_ms": {
+    "n": 23297,
+    "min": 3446,
+    "p50": 10000.0,
+    "p90": 10000.0,
+    "p99": 10003.0,
+    "p99.9": 10003.0,
+    "max": 10003,
+    "mean": 9999.7187
+   },
+   "interval_dev_hist": {
+    "-6554": 1,
+    "-3": 661,
+    "-2": 2,
+    "-1": 22,
+    "0": 21925,
+    "1": 23,
+    "2": 3,
+    "3": 660
+   }
+  },
+  "bme280/temperature": {
+   "count": 23298,
+   "first": "2026-12-07T07:01:12.441000+00:00",
+   "last": "2026-12-09T23:43:55.887000+00:00",
+   "expected_by_timestamp_span": 23297,
+   "latency_ms": {
+    "n": 23298,
+    "min": 0,
+    "p50": 0.0,
+    "p90": 0.0,
+    "p99": 0.0,
+    "p99.9": 0.0,
+    "max": 1,
+    "mean": 0.0002
+   },
+   "latency_hist": {
+    "0": 23293,
+    "1": 5
+   },
+   "interval_ms": {
+    "n": 23297,
+    "min": 3446,
+    "p50": 10000.0,
+    "p90": 10000.0,
+    "p99": 10003.0,
+    "p99.9": 10003.0,
+    "max": 10003,
+    "mean": 9999.7187
+   },
+   "interval_dev_hist": {
+    "-6554": 1,
+    "-3": 661,
+    "-2": 2,
+    "-1": 22,
+    "0": 21925,
+    "1": 23,
+    "2": 3,
+    "3": 660
+   }
+  },
+  "veml7700/light": {
+   "count": 232970,
+   "first": "2026-12-07T07:01:12.469000+00:00",
+   "last": "2026-12-09T23:44:01.470000+00:00",
+   "expected_by_timestamp_span": 232970,
+   "latency_ms": {
+    "n": 232970,
+    "min": 0,
+    "p50": 0.0,
+    "p90": 0.0,
+    "p99": 0.0,
+    "p99.9": 0.0,
+    "max": 608,
+    "mean": 0.0059
+   },
+   "latency_hist": {
+    "0": 232877,
+    "1": 88,
+    "4": 1,
+    "5": 1,
+    "262": 1,
+    "398": 1,
+    "608": 1
+   },
+   "interval_ms": {
+    "n": 232969,
+    "min": 994,
+    "p50": 1000.0,
+    "p90": 1000.0,
+    "p99": 1000.0,
+    "p99.9": 1002.0,
+    "max": 1004,
+    "mean": 1000.0
+   },
+   "interval_dev_hist": {
+    "-6": 1,
+    "-4": 7,
+    "-3": 8,
+    "-2": 1252,
+    "-1": 144,
+    "0": 230159,
+    "1": 91,
+    "2": 1306,
+    "4": 1
+   }
+  }
+ },
+ "soak_late_over_100ms": [
+  {
+   "log_seq": 302156,
+   "sensor": "veml7700",
+   "seq": 464754,
+   "timestamp": "2026-12-09T23:34:09.469Z",
+   "rx": "2026-12-09T23:34:09.867Z",
+   "latency_ms": 398
+  },
+  {
+   "log_seq": 302204,
+   "sensor": "veml7700",
+   "seq": 464826,
+   "timestamp": "2026-12-09T23:34:45.469Z",
+   "rx": "2026-12-09T23:34:46.077Z",
+   "latency_ms": 608
+  },
+  {
+   "log_seq": 302917,
+   "sensor": "veml7700",
+   "seq": 465920,
+   "timestamp": "2026-12-09T23:43:52.469Z",
+   "rx": "2026-12-09T23:43:52.731Z",
+   "latency_ms": 262
+  }
+ ],
+ "soak_sensor_seq_steps": {
+  "bme280": {
+   "13": 23296,
+   "-302575": 1
+  },
+  "veml7700": {
+   "2": 232969
+  }
+ },
+ "perf_readings": {
+  "bme280/humidity": {
+   "count": 18,
+   "first": "2026-12-10T00:31:05.890000+00:00",
+   "last": "2026-12-10T00:33:55.887000+00:00",
+   "expected_by_timestamp_span": 18,
+   "latency_ms": {
+    "n": 18,
+    "min": 0,
+    "p50": 0.0,
+    "p90": 0.0,
+    "p99": 4.15,
+    "p99.9": 4.915,
+    "max": 5,
+    "mean": 0.2778
+   },
+   "latency_hist": {
+    "0": 17,
+    "5": 1
+   },
+   "interval_ms": {
+    "n": 17,
+    "min": 9997,
+    "p50": 10000.0,
+    "p90": 10000.0,
+    "p99": 10000.0,
+    "p99.9": 10000.0,
+    "max": 10000,
+    "mean": 9999.8235
+   },
+   "interval_dev_hist": {
+    "-3": 1,
+    "0": 16
+   }
+  },
+  "bme280/pressure": {
+   "count": 18,
+   "first": "2026-12-10T00:31:05.890000+00:00",
+   "last": "2026-12-10T00:33:55.887000+00:00",
+   "expected_by_timestamp_span": 18,
+   "latency_ms": {
+    "n": 18,
+    "min": 0,
+    "p50": 0.0,
+    "p90": 0.0,
+    "p99": 4.15,
+    "p99.9": 4.915,
+    "max": 5,
+    "mean": 0.2778
+   },
+   "latency_hist": {
+    "0": 17,
+    "5": 1
+   },
+   "interval_ms": {
+    "n": 17,
+    "min": 9997,
+    "p50": 10000.0,
+    "p90": 10000.0,
+    "p99": 10000.0,
+    "p99.9": 10000.0,
+    "max": 10000,
+    "mean": 9999.8235
+   },
+   "interval_dev_hist": {
+    "-3": 1,
+    "0": 16
+   }
+  },
+  "bme280/temperature": {
+   "count": 18,
+   "first": "2026-12-10T00:31:05.890000+00:00",
+   "last": "2026-12-10T00:33:55.887000+00:00",
+   "expected_by_timestamp_span": 18,
+   "latency_ms": {
+    "n": 18,
+    "min": 0,
+    "p50": 0.0,
+    "p90": 0.0,
+    "p99": 0.0,
+    "p99.9": 0.0,
+    "max": 0,
+    "mean": 0.0
+   },
+   "latency_hist": {
+    "0": 18
+   },
+   "interval_ms": {
+    "n": 17,
+    "min": 9997,
+    "p50": 10000.0,
+    "p90": 10000.0,
+    "p99": 10000.0,
+    "p99.9": 10000.0,
+    "max": 10000,
+    "mean": 9999.8235
+   },
+   "interval_dev_hist": {
+    "-3": 1,
+    "0": 16
+   }
+  },
+  "veml7700/light": {
+   "count": 180,
+   "first": "2026-12-10T00:31:00.471000+00:00",
+   "last": "2026-12-10T00:33:59.471000+00:00",
+   "expected_by_timestamp_span": 180,
+   "latency_ms": {
+    "n": 180,
+    "min": 0,
+    "p50": 0.0,
+    "p90": 0.0,
+    "p99": 0.0,
+    "p99.9": 0.0,
+    "max": 0,
+    "mean": 0.0
+   },
+   "latency_hist": {
+    "0": 180
+   },
+   "interval_ms": {
+    "n": 179,
+    "min": 998,
+    "p50": 1000.0,
+    "p90": 1000.0,
+    "p99": 1000.0,
+    "p99.9": 1001.644,
+    "max": 1002,
+    "mean": 1000.0
+   },
+   "interval_dev_hist": {
+    "-2": 1,
+    "0": 177,
+    "2": 1
+   }
+  }
+ },
+ "perf_sensor_seq_steps": {
+  "veml7700": {
+   "2": 179
+  },
+  "bme280": {
+   "13": 17
+  }
+ },
+ "perf_windows": {
+  "idle": {
+   "utc": [
+    "2026-12-10T00:31:18.000Z",
+    "2026-12-10T00:31:28.999Z"
+   ],
+   "records": 14,
+   "readings": {
+    "bme280/humidity": {
+     "count": 1,
+     "first": "2026-12-10T00:31:25.890000+00:00",
+     "last": "2026-12-10T00:31:25.890000+00:00",
+     "expected_by_timestamp_span": 1,
+     "latency_ms": {
+      "n": 1,
+      "min": 0,
+      "p50": 0.0,
+      "p90": 0.0,
+      "p99": 0.0,
+      "p99.9": 0.0,
+      "max": 0,
+      "mean": 0.0
+     },
+     "latency_hist": {
+      "0": 1
+     },
+     "interval_ms": {
+      "n": 0
+     },
+     "interval_dev_hist": {}
+    },
+    "bme280/pressure": {
+     "count": 1,
+     "first": "2026-12-10T00:31:25.890000+00:00",
+     "last": "2026-12-10T00:31:25.890000+00:00",
+     "expected_by_timestamp_span": 1,
+     "latency_ms": {
+      "n": 1,
+      "min": 0,
+      "p50": 0.0,
+      "p90": 0.0,
+      "p99": 0.0,
+      "p99.9": 0.0,
+      "max": 0,
+      "mean": 0.0
+     },
+     "latency_hist": {
+      "0": 1
+     },
+     "interval_ms": {
+      "n": 0
+     },
+     "interval_dev_hist": {}
+    },
+    "bme280/temperature": {
+     "count": 1,
+     "first": "2026-12-10T00:31:25.890000+00:00",
+     "last": "2026-12-10T00:31:25.890000+00:00",
+     "expected_by_timestamp_span": 1,
+     "latency_ms": {
+      "n": 1,
+      "min": 0,
+      "p50": 0.0,
+      "p90": 0.0,
+      "p99": 0.0,
+      "p99.9": 0.0,
+      "max": 0,
+      "mean": 0.0
+     },
+     "latency_hist": {
+      "0": 1
+     },
+     "interval_ms": {
+      "n": 0
+     },
+     "interval_dev_hist": {}
+    },
+    "veml7700/light": {
+     "count": 11,
+     "first": "2026-12-10T00:31:18.471000+00:00",
+     "last": "2026-12-10T00:31:28.471000+00:00",
+     "expected_by_timestamp_span": 11,
+     "latency_ms": {
+      "n": 11,
+      "min": 0,
+      "p50": 0.0,
+      "p90": 0.0,
+      "p99": 0.0,
+      "p99.9": 0.0,
+      "max": 0,
+      "mean": 0.0
+     },
+     "latency_hist": {
+      "0": 11
+     },
+     "interval_ms": {
+      "n": 10,
+      "min": 1000,
+      "p50": 1000.0,
+      "p90": 1000.0,
+      "p99": 1000.0,
+      "p99.9": 1000.0,
+      "max": 1000,
+      "mean": 1000.0
+     },
+     "interval_dev_hist": {
+      "0": 10
+     }
+    }
+   },
+   "sensor_seq_steps": {
+    "veml7700": {
+     "2": 10
+    },
+    "bme280": {}
+   }
+  },
+  "loaded": {
+   "utc": [
+    "2026-12-10T00:32:51.000Z",
+    "2026-12-10T00:33:01.999Z"
+   ],
+   "records": 14,
+   "readings": {
+    "bme280/humidity": {
+     "count": 1,
+     "first": "2026-12-10T00:32:55.887000+00:00",
+     "last": "2026-12-10T00:32:55.887000+00:00",
+     "expected_by_timestamp_span": 1,
+     "latency_ms": {
+      "n": 1,
+      "min": 5,
+      "p50": 5.0,
+      "p90": 5.0,
+      "p99": 5.0,
+      "p99.9": 5.0,
+      "max": 5,
+      "mean": 5.0
+     },
+     "latency_hist": {
+      "5": 1
+     },
+     "interval_ms": {
+      "n": 0
+     },
+     "interval_dev_hist": {}
+    },
+    "bme280/pressure": {
+     "count": 1,
+     "first": "2026-12-10T00:32:55.887000+00:00",
+     "last": "2026-12-10T00:32:55.887000+00:00",
+     "expected_by_timestamp_span": 1,
+     "latency_ms": {
+      "n": 1,
+      "min": 5,
+      "p50": 5.0,
+      "p90": 5.0,
+      "p99": 5.0,
+      "p99.9": 5.0,
+      "max": 5,
+      "mean": 5.0
+     },
+     "latency_hist": {
+      "5": 1
+     },
+     "interval_ms": {
+      "n": 0
+     },
+     "interval_dev_hist": {}
+    },
+    "bme280/temperature": {
+     "count": 1,
+     "first": "2026-12-10T00:32:55.887000+00:00",
+     "last": "2026-12-10T00:32:55.887000+00:00",
+     "expected_by_timestamp_span": 1,
+     "latency_ms": {
+      "n": 1,
+      "min": 0,
+      "p50": 0.0,
+      "p90": 0.0,
+      "p99": 0.0,
+      "p99.9": 0.0,
+      "max": 0,
+      "mean": 0.0
+     },
+     "latency_hist": {
+      "0": 1
+     },
+     "interval_ms": {
+      "n": 0
+     },
+     "interval_dev_hist": {}
+    },
+    "veml7700/light": {
+     "count": 11,
+     "first": "2026-12-10T00:32:51.471000+00:00",
+     "last": "2026-12-10T00:33:01.469000+00:00",
+     "expected_by_timestamp_span": 11,
+     "latency_ms": {
+      "n": 11,
+      "min": 0,
+      "p50": 0.0,
+      "p90": 0.0,
+      "p99": 0.0,
+      "p99.9": 0.0,
+      "max": 0,
+      "mean": 0.0
+     },
+     "latency_hist": {
+      "0": 11
+     },
+     "interval_ms": {
+      "n": 10,
+      "min": 998,
+      "p50": 1000.0,
+      "p90": 1000.0,
+      "p99": 1000.0,
+      "p99.9": 1000.0,
+      "max": 1000,
+      "mean": 999.8
+     },
+     "interval_dev_hist": {
+      "-2": 1,
+      "0": 9
+     }
+    }
+   },
+   "sensor_seq_steps": {
+    "veml7700": {
+     "2": 10
+    },
+    "bme280": {}
+   }
+  }
+ },
+ "bme280_restart_intervals_excluded": [
+  {
+   "from": "2026-12-09T23:40:22.444000+00:00",
+   "to": "2026-12-09T23:40:25.890000+00:00",
+   "ms": 3446
+  }
+ ],
+ "bme280_soak_interval_dev_excl_restart": {
+  "n": 23296,
+  "min": -3,
+  "max": 3
+ },
+ "light_soak_interval_dev": {
+  "n": 232969,
+  "min": -6,
+  "max": 4
+ },
+ "hub_log_bytes": 61399248,
+ "hub_heartbeat_has_rotation_fields": false,
+ "hub_heartbeats": {
+  "count": 64,
+  "last": {
+   "rx": "2026-12-09T23:01:11.429Z",
+   "event": "hub_heartbeat",
+   "uptime_s": 230400,
+   "rss_kb": 1468,
+   "received": 760318,
+   "rejected": 0,
+   "heartbeats": 460799,
+   "lost": 0,
+   "records": 299583,
+   "syncs": 229130,
+   "write_errors": 0,
+   "sensors": [
+    {
+     "sensor": "bme280",
+     "seen": true,
+     "missing": false,
+     "quiet_ms": 0
+    },
+    {
+     "sensor": "veml7700",
+     "seen": true,
+     "missing": false,
+     "quiet_ms": 950
+    }
+   ]
+  }
+ },
+ "rss_kb": {
+  "supervisor": {
+   "samples": 64,
+   "min": 1516,
+   "max": 1516,
+   "first": 1516,
+   "last": 1516
+  },
+  "hub": {
+   "samples": 64,
+   "min": 1468,
+   "max": 1468,
+   "first": 1468,
+   "last": 1468
+  },
+  "bme280": {
+   "samples": 64,
+   "min": 1540,
+   "max": 1540,
+   "first": 1540,
+   "last": 1540
+  },
+  "veml7700": {
+   "samples": 64,
+   "min": 1568,
+   "max": 1568,
+   "first": 1568,
+   "last": 1568
+  }
+ },
+ "supervisor_events": [
+  {
+   "t": "2026-12-07T07:01:11.408Z",
+   "event": "supervisor_start",
+   "pid": 6373,
+   "children": 3
+  },
+  {
+   "t": "2026-12-07T07:01:11.415Z",
+   "event": "child_start",
+   "child": "hub",
+   "pid": 6375,
+   "start": 1
+  },
+  {
+   "t": "2026-12-07T07:01:11.418Z",
+   "event": "child_start",
+   "child": "bme280",
+   "pid": 6376,
+   "start": 1
+  },
+  {
+   "t": "2026-12-07T07:01:11.424Z",
+   "event": "child_start",
+   "child": "veml7700",
+   "pid": 6377,
+   "start": 1
+  },
+  {
+   "t": "2026-12-09T23:40:23.855Z",
+   "event": "child_exit",
+   "child": "bme280",
+   "pid": 6376,
+   "signal": 9,
+   "uptime_ms": 232752440
+  },
+  {
+   "t": "2026-12-09T23:40:23.863Z",
+   "event": "restart_scheduled",
+   "child": "bme280",
+   "delay_ms": 1000
+  },
+  {
+   "t": "2026-12-09T23:40:24.855Z",
+   "event": "child_start",
+   "child": "bme280",
+   "pid": 10975,
+   "start": 2
+  }
+ ]
+}
